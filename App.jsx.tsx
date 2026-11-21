@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
-  StyleSheet,
   Text,
   View,
   TouchableOpacity,
@@ -12,6 +11,9 @@ import {
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { startScanning, stopScanning, addBeaconListener } from './modules/expo-ibeacon-scanner';
+import { KalmanFiltresi1B, HareketliOrtalamaFiltresi } from './src/algoritmalar/filtreler';
+import { CanliFiltreKarti } from './src/components/CanliFiltreKarti';
+import { styles } from './src/styles/Appstil';
 
 type OlcumModu = 'REFERANS' | 'TEST' | 'DOGRULAMA' | 'YURUME';
 
@@ -23,7 +25,7 @@ interface KayitSatiri {
   oturum: number;
   ornekNo: number;
   waypoint: string;
-  rssi: Record<string, number>; // B1..B8
+  rssi: Record<string, number>;
 }
 
 const BEACON_UUID = 'E2C56DB5-DFFB-48D2-B060-D0F5A71096E0';
@@ -43,12 +45,26 @@ export default function App() {
   const [kayitlar, setKayitlar] = useState<KayitSatiri[]>([]);
   const [waypointSayaci, setWaypointSayaci] = useState<number>(1);
 
+  const kalmanB3Ref = useRef(new KalmanFiltresi1B(0.1, 4));
+  const hareketliOrtB3Ref = useRef(new HareketliOrtalamaFiltresi(5));
+  const [b3FiltreSonucu, setB3FiltreSonucu] = useState({ ham: -100, ma: -100, kalman: -100 });
+
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const canliIosRssiRef = useRef<Record<string, number>>({
     B1: -100, B2: -100, B3: -100, B4: -100, B5: -100, B6: -100, B7: -100, B8: -100,
   });
 
-  // Gerçek iPhone 11 (iOS Native Build) üzerinde CoreLocation dinleyicisini başlat
+  const b3FiltreleriGuncelle = (hamB3: number) => {
+    if (hamB3 === -100) return;
+    const maDeger = hareketliOrtB3Ref.current.guncelle(hamB3);
+    const kalmanDeger = kalmanB3Ref.current.guncelle(hamB3);
+    setB3FiltreSonucu({
+      ham: hamB3,
+      ma: Number(maDeger.toFixed(1)),
+      kalman: Number(kalmanDeger.toFixed(1)),
+    });
+  };
+
   useEffect(() => {
     if (Platform.OS !== 'ios') return;
 
@@ -64,6 +80,7 @@ export default function App() {
       });
       canliIosRssiRef.current = guncel;
       setAnlikRssi(guncel);
+      b3FiltreleriGuncelle(guncel.B3);
     });
 
     return () => {
@@ -76,12 +93,11 @@ export default function App() {
     mod === 'REFERANS'
       ? REFERANS_NOKTALARI
       : mod === 'TEST'
-      ? TEST_NOKTALARI
-      : DOGRULAMA_NOKTALARI;
+        ? TEST_NOKTALARI
+        : DOGRULAMA_NOKTALARI;
 
   const aktifNoktaAdi = mod === 'YURUME' ? 'YURUME_PARKURU_60M' : aktifNoktaListesi[seciliNoktaIndex] || 'RP_01';
 
-  // iOS'ta gerçek CoreLocation verisini, Web/Laptop'ta simülasyon verisini döndürür
   const rssiOku = (): Record<string, number> => {
     if (Platform.OS === 'ios') {
       return { ...canliIosRssiRef.current };
@@ -104,6 +120,7 @@ export default function App() {
         const okunan = rssiOku();
         if (Platform.OS !== 'ios') {
           setAnlikRssi(okunan);
+          b3FiltreleriGuncelle(okunan.B3);
         }
 
         setOrnekSayaci((prev) => {
@@ -299,12 +316,20 @@ export default function App() {
           )}
         </View>
 
+        {/* CANLI FİLTRE TEST KARTI (Ayrı Bileşen) */}
+        <CanliFiltreKarti
+          beaconAdi="B3 (Minor 3)"
+          ham={b3FiltreSonucu.ham}
+          ma={b3FiltreSonucu.ma}
+          kalman={b3FiltreSonucu.kalman}
+        />
+
         {/* 4. CANLI BEACON RSSI EKRANI */}
         <View style={styles.kart}>
           <Text style={styles.etiket}>Canlı Beacon Sinyalleri (dBm)</Text>
           <View style={styles.beaconGrid}>
             {[1, 2, 3, 4, 5, 6, 7, 8].map((i) => (
-              <View key={i} style={styles.beaconKutu}>
+              <View key={i} style={[styles.beaconKutu, i === 3 && { borderColor: '#16a34a', borderWidth: 2 }]}>
                 <Text style={styles.beaconAd}>B{i}</Text>
                 <Text style={styles.beaconDeger}>{anlikRssi[`B${i}`] ?? '--'} dBm</Text>
               </View>
@@ -323,32 +348,3 @@ export default function App() {
     </SafeAreaView>
   );
 }
-
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#f1f5f9' },
-  scroll: { padding: 16, maxWidth: 600, width: '100%', alignSelf: 'center' },
-  baslik: { fontSize: 22, fontWeight: 'bold', color: '#0f172a', textAlign: 'center' },
-  altBaslik: { fontSize: 13, color: '#475569', textAlign: 'center', marginBottom: 16 },
-  kart: { backgroundColor: '#fff', borderRadius: 12, padding: 14, marginBottom: 12, elevation: 2 },
-  etiket: { fontSize: 14, fontWeight: '600', color: '#334155', marginBottom: 8 },
-  satir: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  secimButon: { paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, backgroundColor: '#e2e8f0' },
-  secimButonAktif: { backgroundColor: '#2563eb' },
-  secimYazi: { fontSize: 13, fontWeight: '600', color: '#1e293b' },
-  secimYaziAktif: { color: '#fff' },
-  noktaKontrol: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  okButon: { backgroundColor: '#e2e8f0', padding: 10, borderRadius: 8 },
-  okYazi: { fontWeight: '600', color: '#0f172a' },
-  aktifNoktaYazi: { fontSize: 20, fontWeight: 'bold', color: '#2563eb' },
-  sayacYazi: { fontSize: 18, fontWeight: 'bold', textAlign: 'center', marginBottom: 12, color: '#0f172a' },
-  anaButon: { padding: 14, borderRadius: 10, alignItems: 'center' },
-  baslatButon: { backgroundColor: '#16a34a' },
-  durdurButon: { backgroundColor: '#dc2626' },
-  waypointButon: { backgroundColor: '#0284c7', padding: 14, borderRadius: 10, alignItems: 'center', marginTop: 10 },
-  exportButon: { backgroundColor: '#7c3aed', padding: 14, borderRadius: 10, alignItems: 'center' },
-  anaButonYazi: { color: '#fff', fontWeight: 'bold', fontSize: 15 },
-  beaconGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between' },
-  beaconKutu: { width: '23%', backgroundColor: '#f8fafc', padding: 8, borderRadius: 8, alignItems: 'center', borderWidth: 1, borderColor: '#cbd5e1' },
-  beaconAd: { fontWeight: 'bold', color: '#0f172a' },
-  beaconDeger: { fontSize: 12, color: '#dc2626', fontWeight: '600', marginTop: 2 },
-});
