@@ -18,7 +18,7 @@ export interface RotaSonucu {
     toplamMesafe: number;  // Toplam yürüme mesafesi (metre)
 }
 
-// 1. Kullanıcının anlık (x, y) konumunu en yakın koridor düğümüne eşler (Snap-to-Graph)
+// 1. Kullanıcının anlık (x, y) konumunu en yakın koridor düğümüne eşler (Snap-to-Graph) öklid hesaplar
 export function enYakinDugumuBul(
     kullaniciKonumu: Koordinat,
     dugumler: GrafDugumu[]
@@ -44,7 +44,16 @@ export function enYakinDugumuBul(
     return enYakinDugum;
 }
 
-// 2. Dijkstra algoritması ile başlangıç düğümünden hedef kapıya en kısa rotayı bulur
+/* 2. Dijkstra algoritması ile başlangıç düğümünden hedef kapıya en kısa rotayı bulur
+
+1. ADIM (Masaya Kağıtları Açma): Tüm durakların mesafesini Infinity (sonsuz), nereden gelindiğini null yapar; sadece başlangıç durağımızı 0 metre ilan eder ve tüm durakları ziyaretEdilmeyenler listesine yazar.
+
+2. ADIM(En Yakın Durağa Adım Atma): Henüz gezilmemiş duraklar arasından mesafesi en küçük olanı (enKucukId) seçer. Hedefe vardıysak oyunu bitirir (break); varmadıysak bu durağı "gezildi" sayıp listeden siler (.splice).
+
+3. ADIM (Sokakları Kontrol Edip Kağıtları Güncelleme): Şu an ayağımızın bastığı duraktan çıkan tüm sokaklara bakar. Eğer o sokaktan karşı komşuya geçmek, komşunun mesafe kağıdındaki eski rekorunu kırıyorsa (yeniMesafe < mesafeler[komsuId]), yeni kısa mesafeyi ve ekmek kırıntısını (oncekiDugum) kağıda yazar.
+
+4. ADIM(Geriye Doğru İz Sürme): Hedefe ulaştığında oncekiDugum kağıdından geriye doğru dura dura başlangıca kadar yürür, her durağı .unshift ile listenin en önüne ekleyerek düz sıraya (["D1", "D2", "D3"]) sokar ve toplam metreyle birlikte teslim eder.*/
+
 export function dijkstraRotaBul(
     baslangicId: string,
     hedefId: string,
@@ -55,7 +64,6 @@ export function dijkstraRotaBul(
     const oncekiDugum: Record<string, string | null> = {};
     const ziyaretEdilmeyenler: string[] = [];
 
-    // 1. Adım: Hazırlık tablolarını doldur
     for (const dugum of dugumler) {
         mesafeler[dugum.id] = Infinity;
         oncekiDugum[dugum.id] = null;
@@ -63,7 +71,6 @@ export function dijkstraRotaBul(
     }
     mesafeler[baslangicId] = 0;
 
-    // 2. Adım: Ana döngü
     while (ziyaretEdilmeyenler.length > 0) {
         let enKucukId = ziyaretEdilmeyenler[0];
         for (const dugumId of ziyaretEdilmeyenler) {
@@ -77,6 +84,14 @@ export function dijkstraRotaBul(
             break;
         }
 
+
+        /*
+                enKucukId-> Şu an ayağımın bastığı durak (Örn: "D2").
+                komsuId -> Karşıdaki durak (Örn: "D3")
+                kenar.mesafe -> Bu iki durak arasındaki sokağın boyu (Örn: 4 metre).
+                mesafeler[...] -> 1. Kağıt (Mesafe Kağıdı): Evden (D1) o durağa kadar toplam kaç metre yürüdüğümüzü tutar.
+                oncekiDugum[...] -> 2. Kağıt (Nereden Geldim Kağıdı): O durağa hangi duraktan atlayarak geldiğimizi tutar.
+        */
         const indeks = ziyaretEdilmeyenler.indexOf(enKucukId);
         ziyaretEdilmeyenler.splice(indeks, 1);
 
@@ -86,6 +101,7 @@ export function dijkstraRotaBul(
 
             if (kenar.kaynak === enKucukId) {
                 komsuId = kenar.hedef;
+                //Okunuşu: "Elimdeki sokağın başlangıcı benim durduğum yer ("D2") ise, karşıdaki komşu durak (komsuId) bu sokağın bitişidir ("D3")."
             } else if (kenar.hedef === enKucukId) {
                 komsuId = kenar.kaynak;
             } else {

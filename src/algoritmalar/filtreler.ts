@@ -20,10 +20,10 @@ export class HareketliOrtalamaFiltresi {
 }
 
 export class KalmanFiltresi1B {
-    private surecGurultusu: number;
-    private olcumGurultusu: number;
+    private surecGurultusu: number; //Kullanıcının hareket hızını ve ortam değişimini temsil eder.
+    private olcumGurultusu: number; //Bu sayı büyüdükçe filtre sensöre daha az güvenir ve sinyali daha çok yumuşatır.
     private tahmin: number | null = null;
-    private hataKovaryansi: number = 1;
+    private hataKovaryansi: number = 1; //Filtrenin kendi tahminine ne kadar güvendiğini (veya ne kadar yanılma payı gördüğünü) tutan belirsizlik puanıdır. Başlangıçta 1 veriyoruz; ölçümler geldikçe algoritma bunu kendi kendine günceller.
 
     constructor(surecGurultusu: number, olcumGurultusu: number) {
         this.surecGurultusu = surecGurultusu;

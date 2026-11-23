@@ -14,17 +14,17 @@ export function CanliFiltreKarti({ beaconAdi, ham, ma, kalman }: CanliFiltreKart
         <View style={styles.kart}>
             <Text style={styles.etiket}>{beaconAdi} Canlı Filtre Karşılaştırması</Text>
             <View style={styles.satir}>
-                <View style={[styles.beaconKutu, { width: '31%' }]}>
+                <View style={[styles.beaconKutu, styles.filtreKutu]}>
                     <Text style={styles.beaconAd}>Ham RSSI</Text>
                     <Text style={styles.beaconDeger}>{ham} dBm</Text>
                 </View>
-                <View style={[styles.beaconKutu, { width: '31%' }]}>
+                <View style={[styles.beaconKutu, styles.filtreKutu]}>
                     <Text style={styles.beaconAd}>Hareketli Ort.</Text>
-                    <Text style={[styles.beaconDeger, { color: '#0284c7' }]}>{ma} dBm</Text>
+                    <Text style={[styles.beaconDeger, styles.maDeger]}>{ma} dBm</Text>
                 </View>
-                <View style={[styles.beaconKutu, { width: '31%' }]}>
+                <View style={[styles.beaconKutu, styles.filtreKutu]}>
                     <Text style={styles.beaconAd}>Kalman (1B)</Text>
-                    <Text style={[styles.beaconDeger, { color: '#16a34a' }]}>{kalman} dBm</Text>
+                    <Text style={[styles.beaconDeger, styles.kalmanDeger]}>{kalman} dBm</Text>
                 </View>
             </View>
         </View>

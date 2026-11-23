@@ -27,4 +27,15 @@ export const styles = StyleSheet.create({
     beaconKutu: { width: '23%', backgroundColor: '#f8fafc', padding: 8, borderRadius: 8, alignItems: 'center', borderWidth: 1, borderColor: '#cbd5e1' },
     beaconAd: { fontWeight: 'bold', color: '#0f172a' },
     beaconDeger: { fontSize: 12, color: '#dc2626', fontWeight: '600', marginTop: 2 },
+
+//Canlı filtreleme kutusu için stiller
+    filtreKutu: {
+        width: '31%',
+    },
+    maDeger: {
+        color: '#0284c7',
+    },
+    kalmanDeger: {
+        color: '#16a34a',
+    },
 });
