@@ -25,10 +25,10 @@ export const KORIDOR_DUGUMLERI: GrafDugumu[] = Array.from({ length: 24 }, (_, i)
     let ad: string | undefined;
 
     if (no === 1) ad = 'Ana Giriş';
-    if (no === 8) ad = 'Kapı B1 (21m)';
+    if (no === 8) ad = 'Kapı K1 (21m)';
     if (no === 14) ad = 'Danışma (39m)';
-    if (no === 19) ad = 'Kapı B2 (54m)';
-    if (no === 24) ad = 'Kapı B3 (69m)';
+    if (no === 19) ad = 'Kapı K2 (54m)';
+    if (no === 24) ad = 'Kapı K3 (69m)';
 
     return { id: `D${no}`, x: 3, y, ad };
 });

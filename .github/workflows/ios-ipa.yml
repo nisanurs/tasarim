@@ -1,0 +1,44 @@
+﻿name: Build Unsigned iOS IPA
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install dependencies
+        run: npm install
+      - name: Generate iOS native project
+        run: npx expo prebuild --platform ios --no-install
+      - name: Install CocoaPods
+        working-directory: ios
+        run: pod install
+      - name: Build unsigned archive
+        working-directory: ios
+        run: |
+          xcodebuild -workspace aeroguideolcum.xcworkspace \
+            -scheme aeroguideolcum \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath build/AeroGuide.xcarchive \
+            archive \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Package IPA
+        working-directory: ios/build
+        run: |
+          mkdir -p Payload
+          cp -r AeroGuide.xcarchive/Products/Applications/*.app Payload/
+          zip -r AeroGuide.ipa Payload
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AeroGuide-Unsigned-IPA
+          path: ios/build/AeroGuide.ipa

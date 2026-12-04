@@ -3,27 +3,37 @@ export class HareketliOrtalamaFiltresi {
     private sonOlcumler: number[] = [];
 
     constructor(pencereBoyutu: number) {
-        this.pencereBoyutu = pencereBoyutu;
+        // 0 veya negatif pencere NaN üretirdi; en az 1 olmalı
+        this.pencereBoyutu = Math.max(1, Math.floor(pencereBoyutu));
     }
 
     guncelle(rssi: number): number {
-        this.sonOlcumler.push(rssi);
-        if (this.sonOlcumler.length > this.pencereBoyutu) {
-            this.sonOlcumler.shift();
+        // Geçersiz (NaN/Infinity) ölçüm ortalamayı bozmasın
+        if (Number.isFinite(rssi)) {
+            this.sonOlcumler.push(rssi);
+            if (this.sonOlcumler.length > this.pencereBoyutu) {
+                this.sonOlcumler.shift();
+            }
         }
+        if (this.sonOlcumler.length === 0) return rssi;
+
         let toplam = 0;
         for (let i = 0; i < this.sonOlcumler.length; i++) {
-            toplam = toplam + this.sonOlcumler[i];
+            toplam += this.sonOlcumler[i];
         }
         return toplam / this.sonOlcumler.length;
+    }
+
+    sifirla(): void {
+        this.sonOlcumler = [];
     }
 }
 
 export class KalmanFiltresi1B {
-    private surecGurultusu: number; //Kullanıcının hareket hızını ve ortam değişimini temsil eder.
-    private olcumGurultusu: number; //Bu sayı büyüdükçe filtre sensöre daha az güvenir ve sinyali daha çok yumuşatır.
+    private surecGurultusu: number; // Q: kullanıcının hareketini ve ortam değişimini temsil eder.
+    private olcumGurultusu: number; // R: büyüdükçe filtre sensöre daha az güvenir, sinyal daha çok yumuşar.
     private tahmin: number | null = null;
-    private hataKovaryansi: number = 1; //Filtrenin kendi tahminine ne kadar güvendiğini (veya ne kadar yanılma payı gördüğünü) tutan belirsizlik puanıdır. Başlangıçta 1 veriyoruz; ölçümler geldikçe algoritma bunu kendi kendine günceller.
+    private hataKovaryansi: number = 1; // Filtrenin kendi tahminine ne kadar güvendiğini tutan belirsizlik puanı.
 
     constructor(surecGurultusu: number, olcumGurultusu: number) {
         this.surecGurultusu = surecGurultusu;
@@ -31,6 +41,9 @@ export class KalmanFiltresi1B {
     }
 
     guncelle(olcum: number): number {
+        // Geçersiz ölçümde mevcut tahmini koru
+        if (!Number.isFinite(olcum)) return this.tahmin ?? olcum;
+
         if (this.tahmin === null) {
             this.tahmin = olcum;
             return olcum;
@@ -43,26 +56,18 @@ export class KalmanFiltresi1B {
 
         return this.tahmin;
     }
+
+    // Beacon sinyali kaybolup geri geldiğinde bayat tahminle devam etmemek için
+    sifirla(): void {
+        this.tahmin = null;
+        this.hataKovaryansi = 1;
+    }
 }
 
-
 /*
- * DOSYA ÖZETİ: filtreler.ts (Sinyal Gürültü Giderme ve Yumuşatma Katmanı)
- * ----------------------------------------------------------------------
- * 1. Amaç: BLE beacon'lardan gelen ham RSSI sinyalleri kapalı ortamdaki yansımalar
- *    ve insan hareketleri nedeniyle sürekli dalgalanır. Bu dosya sinyalleri kararlı hale getirir.
- 
- * 2. Hareketli Ortalama Filtresi: Son N adet ölçümü hafızada tutar ve aritmetik ortalamasını
- *    alarak ani sıçramaları törpüler (basit ve düşük işlem maliyetli bir yaklaşımdır).
- 
- * 3. 1B Kalman Filtresi: Sistemin önceki tahminini ve yeni gelen ölçümü gürültü katsayılarıyla
- *    (Q ve R) ağırlıklandırarak en gerçekçi sinyal değerini dinamik olarak tahmin eder.
- 
- * 4. Veri Akışı: Donanımdan okunan ham RSSI değerleri konumlandırma algoritmasına girmeden
- *    önce mutlaka bu sınıflardan geçirilir.
- 
- * 5. Deneysel Rolü: Tez çalışmasında filtresiz ham veri ile Hareketli Ortalama ve Kalman
- *    filtrelerinin konum hatası üzerindeki iyileştirme etkisi bu sınıflarla kıyaslanır.
+ * DOSYA ÖZETİ: filtreler.ts (Sinyal Gürültü Giderme Katmanı)
+ * - HareketliOrtalamaFiltresi: son N ölçümün aritmetik ortalaması (basit, düşük maliyetli).
+ * - KalmanFiltresi1B: önceki tahmin ile yeni ölçümü Q ve R katsayılarıyla ağırlıklandırır.
+ * - Ham RSSI, konumlandırmaya girmeden önce bu sınıflardan geçirilir. Tezde filtresiz veri,
+ *   hareketli ortalama ve Kalman'ın konum hatasına etkisi bu sınıflarla kıyaslanır.
  */
-
-

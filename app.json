@@ -15,17 +15,24 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.aeroguide.olcum",
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "Kapalı alan navigasyon testleri kapsamında BLE beacon sinyallerini okumak için konum izni gereklidir."
+        "NSLocationWhenInUseUsageDescription": "Kapalı alan navigasyon testleri kapsamında BLE beacon sinyallerini okumak için konum izni gereklidir.",
+        "NSBluetoothAlwaysUsageDescription": "Bluetooth durumunu izlemek ve beacon sinyallerini okumak için Bluetooth erişimi gereklidir.",
+        "ITSAppUsesNonExemptEncryption": false
       }
     },
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#ffffff"
+        "backgroundColor": "#1e3a8a"
       }
     },
     "web": {
       "favicon": "./assets/favicon.png"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "21a92db9-5fc8-46e7-90a2-6e69a1bdc054"
+      }
     }
   }
 }
