@@ -1,0 +1,2484 @@
+﻿
+========================================
+DOSYA: modules\expo-ibeacon-scanner\expo-module.config.json
+========================================
+
+{
+  "platforms": [
+    "apple"
+  ],
+  "apple": {
+    "modules": [
+      "ExpoIbeaconScannerModule"
+    ]
+  }
+}
+
+========================================
+DOSYA: modules\expo-ibeacon-scanner\index.ts
+========================================
+
+import { requireOptionalNativeModule } from 'expo-modules-core';
+import { Platform } from 'react-native';
+
+export type KonumIzni =
+    | 'belirlenmedi'
+    | 'kisitli'
+    | 'reddedildi'
+    | 'uygulamaKullanirken'
+    | 'her_zaman'
+    | 'bilinmiyor';
+
+export type BluetoothDurumu = 'acik' | 'kapali' | 'izinsiz' | 'desteklenmiyor' | 'bilinmiyor';
+
+// Native'den gelen kodlar + JS tarafÄ±nda Ã¼retilen kodlar (MODUL_YOK, BASLATMA_HATASI)
+export type HataKodu =
+    | 'GECERSIZ_UUID'
+    | 'IZIN_YOK'
+    | 'YAKLASIK_KONUM'
+    | 'RANGING_YOK'
+    | 'RANGING_HATASI'
+    | 'MODUL_YOK'
+    | 'BASLATMA_HATASI';
+
+export interface BeaconOkuma {
+    major: number;
+    minor: number;
+    rssi: number;
+    yakinlik: number; // 0 bilinmiyor, 1 Ã§ok yakÄ±n, 2 yakÄ±n, 3 uzak
+}
+
+export interface BeaconOlayi {
+    beacons: BeaconOkuma[];
+    zaman: number; // ms epoch (native tarafta Ã¼retilir)
+}
+
+export interface TarayiciDurumu {
+    konumIzni: KonumIzni;
+    tamKonum: boolean;
+    bluetooth: BluetoothDurumu;
+    taramaAktif: boolean;
+}
+
+export interface TarayiciHatasi {
+    kod: HataKodu;
+    mesaj: string;
+}
+
+export interface Abonelik {
+    remove: () => void;
+}
+
+interface NativeTarayici {
+    startScanning(uuid: string): void;
+    stopScanning(): void;
+    durumuAl(): TarayiciDurumu;
+    addListener(olayAdi: string, dinleyici: (olay: any) => void): Abonelik;
+}
+
+// requireNativeModule modÃ¼l yoksa (Expo Go, hatalÄ± build) fÄ±rlatÄ±p uygulamayÄ± aÃ§Ä±lÄ±ÅŸta Ã§Ã¶kertir.
+// requireOptionalNativeModule bunun yerine null dÃ¶ner.
+const NativeModule: NativeTarayici | null =
+    Platform.OS === 'ios' ? requireOptionalNativeModule<NativeTarayici>('ExpoIbeaconScanner') : null;
+
+export const tarayiciMevcut: boolean = NativeModule !== null;
+
+const BOS_ABONELIK: Abonelik = { remove: () => { } };
+
+function olayDinle<T>(olayAdi: string, dinleyici: (olay: T) => void): Abonelik {
+    if (!NativeModule) return BOS_ABONELIK;
+    try {
+        return NativeModule.addListener(olayAdi, dinleyici);
+    } catch {
+        return BOS_ABONELIK;
+    }
+}
+
+// BaÅŸarÄ±lÄ± Ã§aÄŸrÄ±da true dÃ¶ner; modÃ¼l yoksa veya native Ã§aÄŸrÄ± fÄ±rlatÄ±rsa false
+export function startScanning(uuid: string): boolean {
+    if (!NativeModule) return false;
+    try {
+        NativeModule.startScanning(uuid);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+export function stopScanning(): void {
+    if (!NativeModule) return;
+    try {
+        NativeModule.stopScanning();
+    } catch {
+        // KapanÄ±ÅŸ sÄ±rasÄ±nda hata uygulamayÄ± dÃ¼ÅŸÃ¼rmemeli
+    }
+}
+
+// AnlÄ±k izin / Bluetooth / tarama durumu (senkron). ModÃ¼l yoksa null.
+export function durumuAl(): TarayiciDurumu | null {
+    if (!NativeModule) return null;
+    try {
+        return NativeModule.durumuAl();
+    } catch {
+        return null;
+    }
+}
+
+export function addBeaconListener(dinleyici: (olay: BeaconOlayi) => void): Abonelik {
+    return olayDinle<BeaconOlayi>('onBeaconsDetected', dinleyici);
+}
+
+export function addDurumListener(dinleyici: (durum: TarayiciDurumu) => void): Abonelik {
+    return olayDinle<TarayiciDurumu>('onDurumDegisti', dinleyici);
+}
+
+export function addHataListener(dinleyici: (hata: TarayiciHatasi) => void): Abonelik {
+    return olayDinle<TarayiciHatasi>('onHata', dinleyici);
+}
+
+========================================
+DOSYA: modules\expo-ibeacon-scanner\package.json
+========================================
+
+{
+  "name": "expo-ibeacon-scanner",
+  "version": "1.0.0",
+  "main": "index.ts"
+}
+
+========================================
+DOSYA: src\algoritmalar\filtreler.ts
+========================================
+
+export class HareketliOrtalamaFiltresi {
+    private pencereBoyutu: number;
+    private sonOlcumler: number[] = [];
+
+    constructor(pencereBoyutu: number) {
+        // 0 veya negatif pencere NaN Ã¼retirdi; en az 1 olmalÄ±
+        this.pencereBoyutu = Math.max(1, Math.floor(pencereBoyutu));
+    }
+
+    guncelle(rssi: number): number {
+        // GeÃ§ersiz (NaN/Infinity) Ã¶lÃ§Ã¼m ortalamayÄ± bozmasÄ±n
+        if (Number.isFinite(rssi)) {
+            this.sonOlcumler.push(rssi);
+            if (this.sonOlcumler.length > this.pencereBoyutu) {
+                this.sonOlcumler.shift();
+            }
+        }
+        if (this.sonOlcumler.length === 0) return rssi;
+
+        let toplam = 0;
+        for (let i = 0; i < this.sonOlcumler.length; i++) {
+            toplam += this.sonOlcumler[i];
+        }
+        return toplam / this.sonOlcumler.length;
+    }
+
+    sifirla(): void {
+        this.sonOlcumler = [];
+    }
+}
+
+export class KalmanFiltresi1B {
+    private surecGurultusu: number; // Q: kullanÄ±cÄ±nÄ±n hareketini ve ortam deÄŸiÅŸimini temsil eder.
+    private olcumGurultusu: number; // R: bÃ¼yÃ¼dÃ¼kÃ§e filtre sensÃ¶re daha az gÃ¼venir, sinyal daha Ã§ok yumuÅŸar.
+    private tahmin: number | null = null;
+    private hataKovaryansi: number = 1; // Filtrenin kendi tahminine ne kadar gÃ¼vendiÄŸini tutan belirsizlik puanÄ±.
+
+    constructor(surecGurultusu: number, olcumGurultusu: number) {
+        this.surecGurultusu = surecGurultusu;
+        this.olcumGurultusu = olcumGurultusu;
+    }
+
+    guncelle(olcum: number): number {
+        // GeÃ§ersiz Ã¶lÃ§Ã¼mde mevcut tahmini koru
+        if (!Number.isFinite(olcum)) return this.tahmin ?? olcum;
+
+        if (this.tahmin === null) {
+            this.tahmin = olcum;
+            return olcum;
+        }
+
+        const ongorulenHata = this.hataKovaryansi + this.surecGurultusu;
+        const kalmanKazanci = ongorulenHata / (ongorulenHata + this.olcumGurultusu);
+        this.tahmin = this.tahmin + kalmanKazanci * (olcum - this.tahmin);
+        this.hataKovaryansi = (1 - kalmanKazanci) * ongorulenHata;
+
+        return this.tahmin;
+    }
+
+    // Beacon sinyali kaybolup geri geldiÄŸinde bayat tahminle devam etmemek iÃ§in
+    sifirla(): void {
+        this.tahmin = null;
+        this.hataKovaryansi = 1;
+    }
+}
+
+/*
+ * DOSYA Ã–ZETÄ°: filtreler.ts (Sinyal GÃ¼rÃ¼ltÃ¼ Giderme KatmanÄ±)
+ * - HareketliOrtalamaFiltresi: son N Ã¶lÃ§Ã¼mÃ¼n aritmetik ortalamasÄ± (basit, dÃ¼ÅŸÃ¼k maliyetli).
+ * - KalmanFiltresi1B: Ã¶nceki tahmin ile yeni Ã¶lÃ§Ã¼mÃ¼ Q ve R katsayÄ±larÄ±yla aÄŸÄ±rlÄ±klandÄ±rÄ±r.
+ * - Ham RSSI, konumlandÄ±rmaya girmeden Ã¶nce bu sÄ±nÄ±flardan geÃ§irilir. Tezde filtresiz veri,
+ *   hareketli ortalama ve Kalman'Ä±n konum hatasÄ±na etkisi bu sÄ±nÄ±flarla kÄ±yaslanÄ±r.
+ */
+
+========================================
+DOSYA: src\algoritmalar\konumlandirma.ts
+========================================
+
+export interface Koordinat {
+    x: number;
+    y: number;
+}
+
+export interface ReferansNoktasi {
+    id: string;
+    x: number;
+    y: number;
+    rssiVektoru: number[];   // 8 beacon'Ä±n ortalama RSSI dizisi: [-65, -70, ...]
+}
+
+// "Sinyal yok" deÄŸeri. koridorHaritasi.ts bu dosyayÄ± iÃ§e aktardÄ±ÄŸÄ± iÃ§in
+// dÃ¶ngÃ¼sel baÄŸÄ±mlÄ±lÄ±k olmasÄ±n diye burada ayrÄ±ca tanÄ±mlÄ±dÄ±r.
+export const YOK_RSSI = -100;
+
+/*
+ * 1. Ana YÃ¶ntem: AÄŸÄ±rlÄ±klÄ± K-En YakÄ±n KomÅŸu (WKNN Fingerprinting)
+ *
+ * - Harita boÅŸsa, vektÃ¶r uzunluÄŸu uyuÅŸmuyorsa veya hiÃ§bir boyut karÅŸÄ±laÅŸtÄ±rÄ±lamÄ±yorsa null dÃ¶ner.
+ * - Hem anlÄ±k Ã¶lÃ§Ã¼mde hem referansta "sinyal yok" olan beacon karÅŸÄ±laÅŸtÄ±rmadan Ã§Ä±karÄ±lÄ±r.
+ * - FarklÄ± sayÄ±da boyut karÅŸÄ±laÅŸtÄ±rÄ±lan noktalar adil olsun diye mesafe boyut sayÄ±sÄ±na
+ *   gÃ¶re normalize edilir (RMS).
+ */
+export function wknnKonumBul(
+    anlikRssi: number[],
+    radyoHaritasi: ReferansNoktasi[],
+    k: number = 4
+): Koordinat | null {
+    if (anlikRssi.length === 0 || radyoHaritasi.length === 0) return null;
+
+    const mesafeler: { nokta: ReferansNoktasi; mesafe: number }[] = [];
+
+    for (const nokta of radyoHaritasi) {
+        if (nokta.rssiVektoru.length !== anlikRssi.length) continue;
+
+        let kareToplam = 0;
+        let boyut = 0;
+
+        for (let i = 0; i < anlikRssi.length; i++) {
+            const olculen = anlikRssi[i];
+            const referans = nokta.rssiVektoru[i];
+            if (!Number.isFinite(olculen) || !Number.isFinite(referans)) continue;
+            if (olculen <= YOK_RSSI && referans <= YOK_RSSI) continue;
+
+            const fark = olculen - referans;
+            kareToplam += fark * fark;
+            boyut++;
+        }
+
+        if (boyut === 0) continue;
+        mesafeler.push({ nokta, mesafe: Math.sqrt(kareToplam / boyut) });
+    }
+
+    if (mesafeler.length === 0) return null;
+
+    mesafeler.sort((a, b) => a.mesafe - b.mesafe);
+    const enYakinK = mesafeler.slice(0, Math.max(1, Math.floor(k)));
+
+    let toplamAgirlik = 0;
+    let agirlikliX = 0;
+    let agirlikliY = 0;
+
+    for (const komsu of enYakinK) {
+        const agirlik = 1 / (komsu.mesafe + 0.00001);
+        toplamAgirlik += agirlik;
+        agirlikliX += agirlik * komsu.nokta.x;
+        agirlikliY += agirlik * komsu.nokta.y;
+    }
+
+    return {
+        x: agirlikliX / toplamAgirlik,
+        y: agirlikliY / toplamAgirlik,
+    };
+}
+
+// 2. KarÅŸÄ±laÅŸtÄ±rma YÃ¶ntemi: En GÃ¼Ã§lÃ¼ Beacon YakÄ±nlÄ±ÄŸÄ± (Proximity). Veri yoksa null.
+export function enGucluBeaconKonumBul(
+    anlikRssi: number[],
+    beaconKoordinatlari: Koordinat[]
+): Koordinat | null {
+    const uzunluk = Math.min(anlikRssi.length, beaconKoordinatlari.length);
+    if (uzunluk === 0) return null;
+
+    let enGucluIndeks = 0;
+    for (let i = 1; i < uzunluk; i++) {
+        if (anlikRssi[i] > anlikRssi[enGucluIndeks]) enGucluIndeks = i;
+    }
+
+    if (anlikRssi[enGucluIndeks] <= YOK_RSSI) return null;
+
+    return {
+        x: beaconKoordinatlari[enGucluIndeks].x,
+        y: beaconKoordinatlari[enGucluIndeks].y,
+    };
+}
+
+/*
+ * DOSYA Ã–ZETÄ°: konumlandirma.ts (Parmak Ä°zi TabanlÄ± Konum Tahmin Motoru)
+ * - wknnKonumBul: anlÄ±k RSSI vektÃ¶rÃ¼ ile radyo haritasÄ±ndaki referans noktalarÄ±nÄ±
+ *   Ã–klid (RMS) mesafesiyle karÅŸÄ±laÅŸtÄ±rÄ±r, en yakÄ±n K komÅŸunun ters aÄŸÄ±rlÄ±klÄ± ortalamasÄ±nÄ± alÄ±r.
+ * - enGucluBeaconKonumBul: tezde karÅŸÄ±laÅŸtÄ±rma iÃ§in kullanÄ±lan basit taban yÃ¶ntem.
+ * - GeÃ§ersiz girdide null dÃ¶ner; Ã§aÄŸÄ±ran son konumu korur.
+ */
+
+========================================
+DOSYA: src\algoritmalar\rota.ts
+========================================
+
+import { Koordinat } from './konumlandirma';
+
+export interface GrafDugumu {
+    id: string;        // Ã–rn: "D1", "D2"
+    x: number;         // Koridordaki x koordinatÄ± (metre)
+    y: number;         // Koridordaki y koordinatÄ± (metre)
+    ad?: string;       // Ä°steÄŸe baÄŸlÄ± etiket (Ã–rn: "KapÄ± K1 (21m)")
+}
+
+export interface GrafKenari {
+    kaynak: string;    // BaÅŸlangÄ±Ã§ dÃ¼ÄŸÃ¼m id'si
+    hedef: string;     // BitiÅŸ dÃ¼ÄŸÃ¼m id'si
+    mesafe: number;    // Ä°ki dÃ¼ÄŸÃ¼m arasÄ± yÃ¼rÃ¼me mesafesi (metre)
+}
+
+export interface RotaSonucu {
+    yol: string[];         // Ä°zlenecek dÃ¼ÄŸÃ¼m ID'leri. Rota yoksa boÅŸ dizi.
+    toplamMesafe: number;  // Toplam yÃ¼rÃ¼me mesafesi (metre). Rota yoksa Infinity.
+}
+
+// 1. KullanÄ±cÄ±nÄ±n anlÄ±k (x, y) konumunu en yakÄ±n koridor dÃ¼ÄŸÃ¼mÃ¼ne eÅŸler (Snap-to-Graph).
+// DÃ¼ÄŸÃ¼m listesi boÅŸsa null dÃ¶ner.
+export function enYakinDugumuBul(
+    kullaniciKonumu: Koordinat,
+    dugumler: GrafDugumu[]
+): GrafDugumu | null {
+    let enYakinDugum: GrafDugumu | null = null;
+    let enKucukMesafe = Infinity;
+
+    for (const dugum of dugumler) {
+        const mesafe = Math.hypot(dugum.x - kullaniciKonumu.x, dugum.y - kullaniciKonumu.y);
+        if (mesafe < enKucukMesafe) {
+            enKucukMesafe = mesafe;
+            enYakinDugum = dugum;
+        }
+    }
+
+    return enYakinDugum;
+}
+
+/*
+ * 2. Dijkstra ile baÅŸlangÄ±Ã§ dÃ¼ÄŸÃ¼mÃ¼nden hedefe en kÄ±sa rota.
+ *
+ * 1. ADIM: TÃ¼m dÃ¼ÄŸÃ¼mlerin mesafesi Infinity, "nereden geldim" bilgisi null; baÅŸlangÄ±Ã§ 0 m.
+ * 2. ADIM: HenÃ¼z gezilmemiÅŸ dÃ¼ÄŸÃ¼mlerden mesafesi en kÃ¼Ã§Ã¼k olanÄ± seÃ§. Hedefse dur.
+ * 3. ADIM: SeÃ§ilen dÃ¼ÄŸÃ¼mÃ¼n komÅŸularÄ±na bak. Bu dÃ¼ÄŸÃ¼m Ã¼zerinden gitmek komÅŸunun
+ *          mevcut rekorundan kÄ±saysa mesafeyi ve "nereden geldim" bilgisini gÃ¼ncelle.
+ * 4. ADIM: Hedeften "nereden geldim" zinciriyle baÅŸa kadar geri yÃ¼rÃ¼, diziyi ters Ã§evir.
+ *
+ * GeÃ§ersiz id veya ulaÅŸÄ±lamayan hedefte { yol: [], toplamMesafe: Infinity } dÃ¶ner.
+ */
+export function dijkstraRotaBul(
+    baslangicId: string,
+    hedefId: string,
+    dugumler: GrafDugumu[],
+    kenarlar: GrafKenari[]
+): RotaSonucu {
+    const ROTA_YOK: RotaSonucu = { yol: [], toplamMesafe: Infinity };
+
+    const gecerliIdler = new Set(dugumler.map((d) => d.id));
+    if (!gecerliIdler.has(baslangicId) || !gecerliIdler.has(hedefId)) return ROTA_YOK;
+    if (baslangicId === hedefId) return { yol: [baslangicId], toplamMesafe: 0 };
+
+    // KomÅŸuluk listesi: her dÃ¼ÄŸÃ¼m iÃ§in (komÅŸu, mesafe) Ã§iftleri. Kenarlar Ã§ift yÃ¶nlÃ¼dÃ¼r.
+    const komsular: Record<string, { komsuId: string; mesafe: number }[]> = {};
+    for (const id of gecerliIdler) komsular[id] = [];
+    for (const kenar of kenarlar) {
+        if (!gecerliIdler.has(kenar.kaynak) || !gecerliIdler.has(kenar.hedef)) continue;
+        komsular[kenar.kaynak].push({ komsuId: kenar.hedef, mesafe: kenar.mesafe });
+        komsular[kenar.hedef].push({ komsuId: kenar.kaynak, mesafe: kenar.mesafe });
+    }
+
+    const mesafeler: Record<string, number> = {};
+    const oncekiDugum: Record<string, string | null> = {};
+    const ziyaretEdilmeyenler = new Set<string>();
+
+    for (const id of gecerliIdler) {
+        mesafeler[id] = Infinity;
+        oncekiDugum[id] = null;
+        ziyaretEdilmeyenler.add(id);
+    }
+    mesafeler[baslangicId] = 0;
+
+    while (ziyaretEdilmeyenler.size > 0) {
+        let enKucukId: string | null = null;
+        for (const id of ziyaretEdilmeyenler) {
+            if (enKucukId === null || mesafeler[id] < mesafeler[enKucukId]) enKucukId = id;
+        }
+
+        // Gidilebilecek dÃ¼ÄŸÃ¼m kalmadÄ±ysa veya hedefe ulaÅŸtÄ±ysak bitir
+        if (enKucukId === null || mesafeler[enKucukId] === Infinity || enKucukId === hedefId) break;
+
+        ziyaretEdilmeyenler.delete(enKucukId);
+
+        for (const { komsuId, mesafe } of komsular[enKucukId]) {
+            if (!ziyaretEdilmeyenler.has(komsuId)) continue;
+            const yeniMesafe = mesafeler[enKucukId] + mesafe;
+            if (yeniMesafe < mesafeler[komsuId]) {
+                mesafeler[komsuId] = yeniMesafe;
+                oncekiDugum[komsuId] = enKucukId;
+            }
+        }
+    }
+
+    if (mesafeler[hedefId] === Infinity) return ROTA_YOK;
+
+    const yol: string[] = [];
+    let adim: string | null = hedefId;
+    while (adim !== null) {
+        yol.unshift(adim);
+        adim = oncekiDugum[adim] ?? null;
+    }
+
+    return { yol, toplamMesafe: mesafeler[hedefId] };
+}
+
+/*
+ * DOSYA Ã–ZETÄ°: rota.ts (Graf EÅŸleme ve En KÄ±sa Yol PlanlayÄ±cÄ±)
+ * - enYakinDugumuBul: tahmini (x, y) konumunu en yakÄ±n koridor dÃ¼ÄŸÃ¼mÃ¼ne yapÄ±ÅŸtÄ±rÄ±r.
+ * - dijkstraRotaBul: dÃ¼ÄŸÃ¼m dizisi ve toplam metre Ã¼retir; geÃ§ersiz id veya ulaÅŸÄ±lamayan
+ *   hedefte boÅŸ rota dÃ¶ner (sonsuz dÃ¶ngÃ¼ riski yoktur).
+ * - Veri akÄ±ÅŸÄ±: Ã¼retilen rota harita Ã§izimine ve yÃ¶n talimatlarÄ±na gider.
+ */
+
+========================================
+DOSYA: src\components\CanliFiltreKarti.tsx
+========================================
+
+import React from 'react';
+import { Text, View } from 'react-native';
+import { MIN_RSSI } from '../data/koridorHaritasi';
+import { styles } from '../styles/Appstil';
+
+interface CanliFiltreKartiProps {
+    beaconAdi: string;
+    ham: number;
+    ma: number;
+    kalman: number;
+}
+
+// Sinyal yokken (-100) eski deÄŸeri deÄŸil "--" gÃ¶ster
+const goster = (deger: number) => (deger <= MIN_RSSI ? '--' : `${deger} dBm`);
+
+export function CanliFiltreKarti({ beaconAdi, ham, ma, kalman }: CanliFiltreKartiProps) {
+    return (
+        <View style={styles.kart}>
+            <Text style={styles.etiket}>{beaconAdi} CanlÄ± Filtre KarÅŸÄ±laÅŸtÄ±rmasÄ±</Text>
+            <View style={styles.satir}>
+                <View style={[styles.beaconKutu, styles.filtreKutu]}>
+                    <Text style={styles.beaconAd}>Ham RSSI</Text>
+                    <Text style={styles.beaconDeger}>{goster(ham)}</Text>
+                </View>
+                <View style={[styles.beaconKutu, styles.filtreKutu]}>
+                    <Text style={styles.beaconAd}>Hareketli Ort.</Text>
+                    <Text style={[styles.beaconDeger, styles.maDeger]}>{goster(ma)}</Text>
+                </View>
+                <View style={[styles.beaconKutu, styles.filtreKutu]}>
+                    <Text style={styles.beaconAd}>Kalman (1B)</Text>
+                    <Text style={[styles.beaconDeger, styles.kalmanDeger]}>{goster(kalman)}</Text>
+                </View>
+            </View>
+        </View>
+    );
+}
+
+========================================
+DOSYA: src\components\CanliNavigasyonEkrani.tsx
+========================================
+
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { Text, View, TouchableOpacity, Platform, StyleSheet } from 'react-native';
+import { KalmanFiltresi1B } from '../algoritmalar/filtreler';
+import { wknnKonumBul } from '../algoritmalar/konumlandirma';
+import { dijkstraRotaBul, GrafDugumu } from '../algoritmalar/rota';
+import {
+  BEACON_KOORDINATLARI,
+  KORIDOR_DUGUMLERI,
+  KORIDOR_KENARLARI,
+  HEDEF_KAPILAR,
+  KORIDOR_GENISLIK,
+  KORIDOR_UZUNLUK,
+  MIN_RSSI,
+  simuleRssiVektoru,
+  ORNEK_RADYO_HARITASI,
+} from '../data/koridorHaritasi';
+import { RENK, styles as ortak } from '../styles/Appstil';
+
+interface Props {
+  canliRssiMap: Record<string, number>;
+  aktif?: boolean; // Ekran gÃ¶rÃ¼nÃ¼r deÄŸilken iÅŸlem yapÄ±lmaz (sekme gizlenir, unmount edilmez)
+}
+
+const BEACON_SAYISI = 8;
+const HARITA_GENISLIK_PX = 160;
+const HARITA_YUKSEKLIK_PX = 460;
+const KONUM_YUMUSATMA = 0.5;
+const SNAP_HISTEREZ_M = 0.75;
+const YURUME_HIZI_MS = 1.2; // m/sn, kalan sÃ¼re tahmini iÃ§in
+const SIM_ADIM_M = 3;
+const SIM_TIK_MS = 500;
+const SIM_X_M = 3.0; // SimÃ¼lasyonda kullanÄ±cÄ± koridor ortasÄ±nda yÃ¼rÃ¼r
+
+const DUGUM_SOZLUGU: Record<string, GrafDugumu> = Object.fromEntries(
+  KORIDOR_DUGUMLERI.map((d) => [d.id, d])
+);
+
+const xSol = (x: number) => (x / KORIDOR_GENISLIK) * HARITA_GENISLIK_PX;
+const yAlt = (y: number) => (y / KORIDOR_UZUNLUK) * HARITA_YUKSEKLIK_PX;
+const kisaAd = (d: GrafDugumu) => (d.ad ?? d.id).split(' (')[0];
+
+export const CanliNavigasyonEkrani: React.FC<Props> = ({ canliRssiMap, aktif = true }) => {
+  const iosMu = Platform.OS === 'ios';
+
+  // SimÃ¼lasyon konumu (yalnÄ±zca Y; kullanÄ±cÄ± koridor ortasÄ±nda yÃ¼rÃ¼r)
+  const [simuleY, setSimuleY] = useState<number>(0);
+  const simuleYRef = useRef<number>(0);
+  const [otomatikYuru, setOtomatikYuru] = useState<boolean>(false);
+
+  // Ä°lk aÃ§Ä±lÄ±ÅŸta hedef, baÅŸlangÄ±Ã§ dÃ¼ÄŸÃ¼mÃ¼yle aynÄ± olmasÄ±n
+  const [hedefId, setHedefId] = useState<string>(HEDEF_KAPILAR[1]?.id ?? HEDEF_KAPILAR[0]?.id ?? 'D1');
+
+  const [tahminiKonum, setTahminiKonum] = useState<{ x: number; y: number }>({ x: SIM_X_M, y: 0 });
+  const [aktifDugumId, setAktifDugumId] = useState<string>('D1');
+  const [sinyalYok, setSinyalYok] = useState<boolean>(false);
+
+  // 8 beacon iÃ§in baÄŸÄ±msÄ±z 1B Kalman filtreleri (Q=0.1, R=4)
+  const kalmanFiltreleriRef = useRef<KalmanFiltresi1B[]>(
+    Array.from({ length: BEACON_SAYISI }, () => new KalmanFiltresi1B(0.1, 4))
+  );
+  const oncekiKonumRef = useRef<{ x: number; y: number }>({ x: SIM_X_M, y: 0 });
+  const aktifDugumRef = useRef<string>('D1');
+
+  const simuleYAyarla = useCallback((y: number) => {
+    simuleYRef.current = y;
+    setSimuleY(y);
+  }, []);
+
+  // Ekran yeniden gÃ¶rÃ¼nÃ¼r olunca eski filtre geÃ§miÅŸi atÄ±lÄ±r
+  useEffect(() => {
+    if (aktif) kalmanFiltreleriRef.current.forEach((f) => f.sifirla());
+  }, [aktif]);
+
+  // Motor 1: Kalman -> WKNN -> EMA yumuÅŸatma -> histerezisli Snap-to-Graph
+  const konumuIsle = useCallback((hamVektor: number[]) => {
+    // 1. Kalman: kaybolan beacon'Ä±n filtresi tek tek sÄ±fÄ±rlanÄ±r (bayat tahminle devam edilmez)
+    const filtreliVektor = hamVektor.map((r, i) => {
+      if (r <= MIN_RSSI) {
+        kalmanFiltreleriRef.current[i].sifirla();
+        return MIN_RSSI;
+      }
+      return kalmanFiltreleriRef.current[i].guncelle(r);
+    });
+
+    // 2. WKNN (K=4). GeÃ§ersizse son konum korunur.
+    const hamKonum = wknnKonumBul(filtreliVektor, ORNEK_RADYO_HARITASI, 4);
+    if (!hamKonum) return;
+
+    // 3. EMA konum yumuÅŸatma
+    const onceki = oncekiKonumRef.current;
+    const yumusakKonum = {
+      x: onceki.x + KONUM_YUMUSATMA * (hamKonum.x - onceki.x),
+      y: onceki.y + KONUM_YUMUSATMA * (hamKonum.y - onceki.y),
+    };
+    oncekiKonumRef.current = yumusakKonum;
+    setTahminiKonum(yumusakKonum);
+
+    // 4. Snap-to-Graph: Ã¶nce gerÃ§ek en yakÄ±n dÃ¼ÄŸÃ¼m, sonra mevcut dÃ¼ÄŸÃ¼mle histerezisli karÅŸÄ±laÅŸtÄ±rma
+    let enYakin = KORIDOR_DUGUMLERI[0];
+    let enKisaMesafe = Infinity;
+    for (const d of KORIDOR_DUGUMLERI) {
+      const mesafe = Math.hypot(yumusakKonum.x - d.x, yumusakKonum.y - d.y);
+      if (mesafe < enKisaMesafe) {
+        enKisaMesafe = mesafe;
+        enYakin = d;
+      }
+    }
+
+    const mevcutDugum = DUGUM_SOZLUGU[aktifDugumRef.current] ?? KORIDOR_DUGUMLERI[0];
+    const mevcutMesafe = Math.hypot(yumusakKonum.x - mevcutDugum.x, yumusakKonum.y - mevcutDugum.y);
+
+    if (enYakin.id !== mevcutDugum.id && enKisaMesafe + SNAP_HISTEREZ_M < mevcutMesafe) {
+      aktifDugumRef.current = enYakin.id;
+      setAktifDugumId(enYakin.id);
+    }
+  }, []);
+
+  // iOS: her beacon olayÄ±nda (canliRssiMap her olayda yeni nesne olur) motoru Ã§alÄ±ÅŸtÄ±r
+  useEffect(() => {
+    if (!iosMu || !aktif) return;
+
+    const hamVektor = Array.from({ length: BEACON_SAYISI }, (_, i) => canliRssiMap[`B${i + 1}`] ?? MIN_RSSI);
+    if (hamVektor.every((r) => r <= MIN_RSSI)) {
+      setSinyalYok(true);
+      kalmanFiltreleriRef.current.forEach((f) => f.sifirla());
+      return;
+    }
+    setSinyalYok(false);
+    konumuIsle(hamVektor);
+  }, [iosMu, aktif, canliRssiMap, konumuIsle]);
+
+  // Web simÃ¼lasyonu: sabit aralÄ±kla Ã¶lÃ§Ã¼m Ã¼retir; Kalman ve EMA gerÃ§ek akÄ±ÅŸtaki gibi Ã§alÄ±ÅŸÄ±r
+  useEffect(() => {
+    if (iosMu || !aktif) return;
+    setSinyalYok(false);
+    const timer = setInterval(() => {
+      konumuIsle(simuleRssiVektoru(SIM_X_M, simuleYRef.current));
+    }, SIM_TIK_MS);
+    return () => clearInterval(timer);
+  }, [iosMu, aktif, konumuIsle]);
+
+  // Web simÃ¼lasyonunda "SeÃ§ili KapÄ±ya Otomatik YÃ¼rÃ¼". setState updater iÃ§inde yan etki yok.
+  useEffect(() => {
+    if (iosMu || !otomatikYuru) return;
+    const hedefDugum = DUGUM_SOZLUGU[hedefId];
+    if (!hedefDugum) return;
+
+    const timer = setInterval(() => {
+      const mevcut = simuleYRef.current;
+      const fark = hedefDugum.y - mevcut;
+      if (Math.abs(fark) <= 0.6) {
+        simuleYAyarla(hedefDugum.y);
+        setOtomatikYuru(false);
+        return;
+      }
+      simuleYAyarla(Number((mevcut + Math.sign(fark) * 1.2).toFixed(2)));
+    }, SIM_TIK_MS);
+
+    return () => clearInterval(timer);
+  }, [iosMu, otomatikYuru, hedefId, simuleYAyarla]);
+
+  // Motor 2: Dijkstra. TÃ¼retilmiÅŸ deÄŸer olduÄŸu iÃ§in state deÄŸil useMemo.
+  const rota = useMemo(
+    () => dijkstraRotaBul(aktifDugumId, hedefId, KORIDOR_DUGUMLERI, KORIDOR_KENARLARI),
+    [aktifDugumId, hedefId]
+  );
+  const rotaYolu = rota.yol;
+  const kalanMesafe = rota.toplamMesafe;
+  const rotaVar = rotaYolu.length > 0 && Number.isFinite(kalanMesafe);
+  const ulasildi = aktifDugumId === hedefId;
+
+  // YÃ¶n talimatÄ± Dijkstra rotasÄ±ndaki bir sonraki dÃ¼ÄŸÃ¼mden tÃ¼retilir (snap ile tutarlÄ±dÄ±r)
+  const yonTalimati = useMemo(() => {
+    const hedef = DUGUM_SOZLUGU[hedefId];
+    if (!hedef) return { ikon: 'ğŸ§­', baslik: 'Hedef seÃ§in', detay: '' };
+
+    const kapiAdi = hedef.ad ?? hedefId;
+
+    if (ulasildi) {
+      return { ikon: 'ğŸ‰', baslik: 'Hedefe ulaÅŸtÄ±nÄ±z!', detay: `${kapiAdi} noktasÄ±ndasÄ±nÄ±z.` };
+    }
+
+    const aktifDugum = DUGUM_SOZLUGU[aktifDugumId];
+    const sonrakiDugum = rotaVar ? DUGUM_SOZLUGU[rotaYolu[1]] : undefined;
+    if (!aktifDugum || !sonrakiDugum) {
+      return { ikon: 'âš ï¸', baslik: 'Rota bulunamadÄ±', detay: 'Hedefe giden bir yol hesaplanamadÄ±.' };
+    }
+
+    const ileriMi = sonrakiDugum.y > aktifDugum.y;
+    const sureSn = Math.round(kalanMesafe / YURUME_HIZI_MS);
+    return {
+      ikon: ileriMi ? 'â¬†ï¸' : 'â¬‡ï¸',
+      baslik: ileriMi ? 'Koridor boyunca ileri yÃ¼rÃ¼yÃ¼n' : 'Geri dÃ¶nÃ¼p koridorda ilerleyin',
+      detay: `${kapiAdi} noktasÄ±na ${kalanMesafe.toFixed(0)} m (~${sureSn} sn)`,
+    };
+  }, [hedefId, aktifDugumId, ulasildi, rotaVar, rotaYolu, kalanMesafe]);
+
+  // Haritada Ã§izilecek rota segmentleri
+  const rotaSegmentleri = useMemo(() => {
+    const segmentler: Array<{ key: string; left: number; bottom: number; width: number; height: number }> = [];
+    for (let i = 0; i < rotaYolu.length - 1; i++) {
+      const a = DUGUM_SOZLUGU[rotaYolu[i]];
+      const b = DUGUM_SOZLUGU[rotaYolu[i + 1]];
+      if (!a || !b) continue;
+
+      const x1 = xSol(a.x);
+      const y1 = yAlt(a.y);
+      const x2 = xSol(b.x);
+      const y2 = yAlt(b.y);
+
+      segmentler.push({
+        key: `${a.id}-${b.id}`,
+        left: Math.min(x1, x2) - 3,
+        bottom: Math.min(y1, y2) - 3,
+        width: Math.max(6, Math.abs(x2 - x1) + 6),
+        height: Math.max(6, Math.abs(y2 - y1) + 6),
+      });
+    }
+    return segmentler;
+  }, [rotaYolu]);
+
+  return (
+    <View>
+      {/* HEDEF KAPI SEÃ‡Ä°MÄ° */}
+      <View style={ortak.kart}>
+        <Text style={ortak.etiket}>Hedef KapÄ± / Nokta SeÃ§in</Text>
+        <View style={stil.kapiSatir}>
+          {HEDEF_KAPILAR.map((k) => {
+            const secili = k.id === hedefId;
+            return (
+              <TouchableOpacity
+                key={k.id}
+                style={[stil.kapiButon, secili && stil.kapiButonAktif]}
+                onPress={() => {
+                  setHedefId(k.id);
+                  setOtomatikYuru(false);
+                }}
+              >
+                <Text style={[stil.kapiYazi, secili && stil.kapiYaziAktif]}>{k.ad}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      </View>
+
+      {/* YÃ–NLENDÄ°RME TALÄ°MAT KARTI */}
+      <View style={[stil.yonKart, ulasildi && stil.yonKartUlasti]}>
+        <Text style={stil.yonIkon}>{yonTalimati.ikon}</Text>
+        <View style={{ flex: 1 }}>
+          <Text style={stil.yonBaslik}>{yonTalimati.baslik}</Text>
+          <Text style={stil.yonDetay}>{yonTalimati.detay}</Text>
+          <Text style={stil.rotaZincir}>
+            Rota: {rotaVar ? rotaYolu.join(' â†’ ') : 'HesaplanamadÄ±'}
+          </Text>
+        </View>
+      </View>
+
+      {sinyalYok && (
+        <View style={stil.uyariKart}>
+          <Text style={stil.uyariMetin}>âš ï¸ Beacon sinyali algÄ±lanamÄ±yor, son konum korunuyor.</Text>
+        </View>
+      )}
+
+      {/* 2D Ã–LÃ‡EKLÄ° KORÄ°DOR HARÄ°TASI */}
+      <View style={ortak.kart}>
+        <View style={stil.haritaBaslikSatir}>
+          <Text style={stil.haritaBaslik}>
+            CanlÄ± Koridor HaritasÄ± ({KORIDOR_GENISLIK} m Ã— {KORIDOR_UZUNLUK} m)
+          </Text>
+          <Text style={stil.koordinatBadge}>
+            X:{tahminiKonum.x.toFixed(1)} Y:{tahminiKonum.y.toFixed(1)}
+          </Text>
+        </View>
+
+        <View style={stil.haritaMerkez}>
+          <View style={stil.koridorKutu}>
+            <View style={stil.merkezCizgi} />
+
+            {rotaSegmentleri.map((seg) => (
+              <View
+                key={seg.key}
+                style={[stil.rotaCizgi, { left: seg.left, bottom: seg.bottom, width: seg.width, height: seg.height }]}
+              />
+            ))}
+
+            {rotaYolu.map((dId) => {
+              const d = DUGUM_SOZLUGU[dId];
+              if (!d) return null;
+              return <View key={`rd_${dId}`} style={[stil.rotaDurak, { left: xSol(d.x) - 4, bottom: yAlt(d.y) - 4 }]} />;
+            })}
+
+            {BEACON_KOORDINATLARI.map((b, idx) => (
+              <View key={`beacon_${idx}`} style={[stil.beaconNokta, { left: xSol(b.x) - 7, bottom: yAlt(b.y) - 7 }]}>
+                <Text style={stil.beaconEtiket}>B{idx + 1}</Text>
+              </View>
+            ))}
+
+            {HEDEF_KAPILAR.map((k) => {
+              const secili = k.id === hedefId;
+              return (
+                <View
+                  key={`kapi_${k.id}`}
+                  style={[stil.kapiIsaret, secili && stil.kapiIsaretSecili, { left: xSol(k.x) - 18, bottom: yAlt(k.y) - 9 }]}
+                >
+                  <Text style={stil.kapiIsaretYazi}>{kisaAd(k)}</Text>
+                </View>
+              );
+            })}
+
+            <View
+              style={[stil.kullaniciNokta, { left: xSol(tahminiKonum.x) - 9, bottom: yAlt(tahminiKonum.y) - 9 }]}
+            />
+          </View>
+        </View>
+
+        <View style={stil.legendSatir}>
+          <Text style={stil.legendYazi}>ğŸ”µ Sen</Text>
+          <Text style={stil.legendYazi}>ğŸŸ  Aktif Rota</Text>
+          <Text style={stil.legendYazi}>ğŸŸ£ Beacon</Text>
+          <Text style={stil.legendYazi}>ğŸŸ¢ Hedef KapÄ±</Text>
+        </View>
+      </View>
+
+      {/* WEB / SÄ°MÃœLASYON YÃœRÃœME KONTROLLERÄ° */}
+      {!iosMu && (
+        <View style={ortak.kart}>
+          <Text style={ortak.etiket}>SimÃ¼lasyon Kontrolleri (Y: {simuleY.toFixed(1)} m)</Text>
+          <View style={stil.simSatir}>
+            <TouchableOpacity
+              style={stil.simButon}
+              onPress={() => {
+                setOtomatikYuru(false);
+                simuleYAyarla(Math.max(0, Number((simuleYRef.current - SIM_ADIM_M).toFixed(1))));
+              }}
+            >
+              <Text style={stil.simButonYazi}>â¬‡ Geri (-{SIM_ADIM_M} m)</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={stil.simButon}
+              onPress={() => {
+                setOtomatikYuru(false);
+                simuleYAyarla(Math.min(KORIDOR_UZUNLUK, Number((simuleYRef.current + SIM_ADIM_M).toFixed(1))));
+              }}
+            >
+              <Text style={stil.simButonYazi}>â¬† Ä°leri (+{SIM_ADIM_M} m)</Text>
+            </TouchableOpacity>
+          </View>
+
+          <TouchableOpacity
+            style={[stil.otoButon, otomatikYuru && stil.otoButonAktif]}
+            onPress={() => setOtomatikYuru((v) => !v)}
+          >
+            <Text style={stil.otoButonYazi}>
+              {otomatikYuru ? 'â¹ YÃ¼rÃ¼yÃ¼ÅŸÃ¼ Durdur' : 'â–¶ SeÃ§ili KapÄ±ya Otomatik YÃ¼rÃ¼'}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={stil.sifirlaButon}
+            onPress={() => {
+              setOtomatikYuru(false);
+              simuleYAyarla(0);
+            }}
+          >
+            <Text style={stil.sifirlaYazi}>â†º BaÅŸlangÄ±ca (0 m) DÃ¶n</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+    </View>
+  );
+};
+
+// Ortak kart/etiket stilleri Appstil.ts'ten gelir; burada yalnÄ±zca bu ekrana Ã¶zel stiller var
+const stil = StyleSheet.create({
+  kapiSatir: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  kapiButon: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    backgroundColor: '#f1f5f9',
+    borderWidth: 1,
+    borderColor: RENK.cizgi,
+  },
+  kapiButonAktif: { backgroundColor: RENK.ana, borderColor: RENK.ana },
+  kapiYazi: { fontSize: 12, fontWeight: '600', color: RENK.metin },
+  kapiYaziAktif: { color: '#fff' },
+  yonKart: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#eff6ff',
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 14,
+    borderWidth: 1.5,
+    borderColor: '#3b82f6',
+  },
+  yonKartUlasti: { backgroundColor: '#f0fdf4', borderColor: RENK.yesil },
+  yonIkon: { fontSize: 28 },
+  yonBaslik: { fontSize: 15, fontWeight: '800', color: '#1e3a8a' },
+  yonDetay: { fontSize: 12, color: '#334155', marginTop: 2 },
+  rotaZincir: { fontSize: 11, color: '#64748b', marginTop: 4, fontWeight: '600' },
+  uyariKart: {
+    backgroundColor: '#fef2f2',
+    padding: 10,
+    borderRadius: 8,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: '#ef4444',
+  },
+  uyariMetin: { color: '#b91c1c', fontSize: 12, fontWeight: '600', textAlign: 'center' },
+  haritaBaslikSatir: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 8,
+  },
+  haritaBaslik: { flexShrink: 1, fontSize: 13, fontWeight: '700', color: RENK.metin },
+  koordinatBadge: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#2563eb',
+    backgroundColor: '#eff6ff',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    overflow: 'hidden',
+  },
+  haritaMerkez: { alignItems: 'center', paddingVertical: 6 },
+  koridorKutu: {
+    width: HARITA_GENISLIK_PX,
+    height: HARITA_YUKSEKLIK_PX,
+    backgroundColor: '#f8fafc',
+    borderWidth: 2,
+    borderColor: '#94a3b8',
+    borderRadius: 8,
+    position: 'relative',
+  },
+  merkezCizgi: {
+    position: 'absolute',
+    left: HARITA_GENISLIK_PX / 2 - 1,
+    top: 0,
+    bottom: 0,
+    width: 2,
+    backgroundColor: '#e2e8f0',
+  },
+  rotaCizgi: { position: 'absolute', backgroundColor: '#f59e0b', borderRadius: 4, zIndex: 2 },
+  rotaDurak: { position: 'absolute', width: 8, height: 8, borderRadius: 4, backgroundColor: '#d97706', zIndex: 3 },
+  beaconNokta: {
+    position: 'absolute',
+    width: 14,
+    height: 14,
+    borderRadius: 3,
+    backgroundColor: '#7c3aed',
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 4,
+  },
+  beaconEtiket: { color: '#fff', fontSize: 7, fontWeight: '800' },
+  kapiIsaret: {
+    position: 'absolute',
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+    borderRadius: 4,
+    backgroundColor: '#e2e8f0',
+    borderWidth: 1,
+    borderColor: '#94a3b8',
+    zIndex: 4,
+  },
+  kapiIsaretSecili: { backgroundColor: '#22c55e', borderColor: '#15803d' },
+  kapiIsaretYazi: { fontSize: 8, fontWeight: '800', color: '#0f172a' },
+  kullaniciNokta: {
+    position: 'absolute',
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: '#2563eb',
+    borderWidth: 3,
+    borderColor: '#fff',
+    zIndex: 6,
+  },
+  legendSatir: { flexDirection: 'row', justifyContent: 'space-around', marginTop: 10 },
+  legendYazi: { fontSize: 11, color: RENK.metinSoluk, fontWeight: '600' },
+  simSatir: { flexDirection: 'row', gap: 8, marginBottom: 8 },
+  simButon: { flex: 1, backgroundColor: '#e2e8f0', padding: 10, borderRadius: 8, alignItems: 'center' },
+  simButonYazi: { fontWeight: '700', color: '#1e293b', fontSize: 13 },
+  otoButon: { backgroundColor: '#2563eb', padding: 11, borderRadius: 8, alignItems: 'center', marginBottom: 6 },
+  otoButonAktif: { backgroundColor: '#dc2626' },
+  otoButonYazi: { color: '#fff', fontWeight: '700', fontSize: 13 },
+  sifirlaButon: { padding: 8, alignItems: 'center' },
+  sifirlaYazi: { color: '#64748b', fontSize: 12, fontWeight: '600' },
+});
+
+========================================
+DOSYA: src\data\koridorHaritasi.ts
+========================================
+
+import { ReferansNoktasi } from '../algoritmalar/konumlandirma';
+import { GrafDugumu, GrafKenari } from '../algoritmalar/rota';
+
+export const KORIDOR_GENISLIK = 6; // metre
+export const KORIDOR_UZUNLUK = 72; // metre
+export const MIN_RSSI = -100; // "sinyal yok" deÄŸeri
+export const MAX_RSSI = -45;
+
+// 8 Beacon'Ä±n 6m x 72m koridordaki fiziksel koordinatlarÄ± (metre)
+export const BEACON_KOORDINATLARI = [
+    { id: 'B1', x: 0.5, y: 2 },
+    { id: 'B2', x: 5.5, y: 11 },
+    { id: 'B3', x: 0.5, y: 21 },
+    { id: 'B4', x: 5.5, y: 31 },
+    { id: 'B5', x: 0.5, y: 41 },
+    { id: 'B6', x: 5.5, y: 51 },
+    { id: 'B7', x: 0.5, y: 61 },
+    { id: 'B8', x: 5.5, y: 70 },
+];
+
+// 24 DÃ¼ÄŸÃ¼mlÃ¼ Koridor GrafÄ± (Her 3 metrede bir merkez koridor dÃ¼ÄŸÃ¼mÃ¼: x = 3m)
+export const KORIDOR_DUGUMLERI: GrafDugumu[] = Array.from({ length: 24 }, (_, i) => {
+    const no = i + 1;
+    const y = i * 3; // 0m, 3m, 6m ... 69m
+    let ad: string | undefined;
+
+    if (no === 1) ad = 'Ana GiriÅŸ';
+    if (no === 8) ad = 'KapÄ± K1 (21m)';
+    if (no === 14) ad = 'DanÄ±ÅŸma (39m)';
+    if (no === 19) ad = 'KapÄ± K2 (54m)';
+    if (no === 24) ad = 'KapÄ± K3 (69m)';
+
+    return { id: `D${no}`, x: 3, y, ad };
+});
+
+// KullanÄ±cÄ±nÄ±n hedef olarak seÃ§ebileceÄŸi kapÄ±lar
+export const HEDEF_KAPILAR = KORIDOR_DUGUMLERI.filter((d) => d.ad !== undefined);
+
+// ArdÄ±ÅŸÄ±k dÃ¼ÄŸÃ¼mler arasÄ±ndaki 3 metrelik yÃ¼rÃ¼me kenarlarÄ±
+export const KORIDOR_KENARLARI: GrafKenari[] = Array.from({ length: 23 }, (_, i) => ({
+    kaynak: `D${i + 1}`,
+    hedef: `D${i + 2}`,
+    mesafe: 3,
+}));
+
+// ---------------------------------------------------------------------------
+// Referans noktasÄ± (RP) geometrisi: 3 sÃ¼tun x 18 satÄ±r = 54 nokta
+// Tek bir yerde tanÄ±mlÄ±; hem radyo haritasÄ± hem veri toplama simÃ¼lasyonu kullanÄ±r.
+// ---------------------------------------------------------------------------
+export function referansKoordinati(index: number): { x: number; y: number } {
+    const sutun = index % 3; // 0 (1.5m), 1 (3.0m), 2 (4.5m)
+    const satir = Math.floor(index / 3); // 0..17 (her 4 metrede bir)
+    return { x: 1.5 + sutun * 1.5, y: satir * 4 };
+}
+
+const sinirla = (rssi: number) => Math.max(MIN_RSSI, Math.min(MAX_RSSI, rssi));
+
+// GÃ¼rÃ¼ltÃ¼sÃ¼z teorik RSSI (log-distance path loss: RSSI = -58 - 22 * log10(d))
+export function teorikRssiVektoru(x: number, y: number): number[] {
+    return BEACON_KOORDINATLARI.map((b) => {
+        const d = Math.max(1, Math.hypot(b.x - x, b.y - y));
+        return sinirla(Number((-58 - 22 * Math.log10(d)).toFixed(1)));
+    });
+}
+
+// Gauss gÃ¼rÃ¼ltÃ¼lÃ¼ simÃ¼le RSSI (gerÃ§ek RSSI daÄŸÄ±lÄ±mÄ±na tekdÃ¼zeden daha yakÄ±n)
+export function simuleRssiVektoru(x: number, y: number, sigma = 2): number[] {
+    return teorikRssiVektoru(x, y).map((r) => {
+        const u1 = Math.random() || 1e-9;
+        const u2 = Math.random();
+        const gauss = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+        return sinirla(Math.round(r + gauss * sigma));
+    });
+}
+
+// Teorik (yer tutucu) radyo haritasÄ±. Saha Ã¶lÃ§Ã¼mleri bitince
+// olcumlerdenRadyoHaritasi() ile gerÃ§ek haritayla deÄŸiÅŸtirin.
+export const ORNEK_RADYO_HARITASI: ReferansNoktasi[] = Array.from({ length: 54 }, (_, i) => {
+    const { x, y } = referansKoordinati(i);
+    return {
+        id: `RP_${String(i + 1).padStart(2, '0')}`,
+        x,
+        y,
+        rssiVektoru: teorikRssiVektoru(x, y),
+    };
+});
+
+// ---------------------------------------------------------------------------
+// Saha Ã¶lÃ§Ã¼mlerinden (REFERANS modu satÄ±rlarÄ±) gerÃ§ek radyo haritasÄ± Ã¼retir.
+// - 4 yÃ¶n x 30 Ã¶rnek birlikte ortalanÄ±r.
+// - "Sinyal yok" (-100) Ã¶rnekleri ortalamayÄ± Ã§arpÄ±tmamak iÃ§in dÄ±ÅŸarÄ±da bÄ±rakÄ±lÄ±r.
+// ---------------------------------------------------------------------------
+export function olcumlerdenRadyoHaritasi(
+    satirlar: { mod: string; noktaId: string; rssi: Record<string, number> }[]
+): ReferansNoktasi[] {
+    const gruplar = new Map<string, { toplam: number[]; adet: number[] }>();
+
+    for (const s of satirlar) {
+        if (s.mod !== 'REFERANS') continue;
+        const g = gruplar.get(s.noktaId) ?? { toplam: Array(8).fill(0), adet: Array(8).fill(0) };
+        for (let i = 0; i < 8; i++) {
+            const r = s.rssi[`B${i + 1}`];
+            if (r !== undefined && r > MIN_RSSI) {
+                g.toplam[i] += r;
+                g.adet[i] += 1;
+            }
+        }
+        gruplar.set(s.noktaId, g);
+    }
+
+    return Array.from(gruplar.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([id, g]) => {
+            const { x, y } = referansKoordinati(Number(id.slice(3)) - 1);
+            return {
+                id,
+                x,
+                y,
+                rssiVektoru: g.toplam.map((t, i) => (g.adet[i] > 0 ? Number((t / g.adet[i]).toFixed(1)) : MIN_RSSI)),
+            };
+        });
+}
+
+========================================
+DOSYA: src\hooks\useBeaconTarama.ts
+========================================
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, Platform } from 'react-native';
+import {
+    startScanning,
+    stopScanning,
+    durumuAl,
+    addBeaconListener,
+    addDurumListener,
+    addHataListener,
+    tarayiciMevcut,
+    TarayiciDurumu,
+    TarayiciHatasi,
+    Abonelik,
+} from '../../modules/expo-ibeacon-scanner';
+import { KalmanFiltresi1B, HareketliOrtalamaFiltresi } from '../algoritmalar/filtreler';
+import { MIN_RSSI } from '../data/koridorHaritasi';
+
+// CoreLocation ranging ~1 sn'de bir olay Ã¼retir (beacon gÃ¶rÃ¼nmese de boÅŸ liste ile).
+// Bu sÃ¼re boyunca hiÃ§ olay gelmezse ranging takÄ±lmÄ±ÅŸ demektir.
+const BAYAT_ESIK_MS = 3000;
+
+export interface B3FiltreSonucu {
+    ham: number;
+    ma: number;
+    kalman: number;
+}
+
+export interface RssiOkuma {
+    rssi: Record<string, number>;
+    bayat: boolean; // true: taze beacon olayÄ± yok, tÃ¼m deÄŸerler MIN_RSSI
+}
+
+const B3_BOS: B3FiltreSonucu = { ham: MIN_RSSI, ma: MIN_RSSI, kalman: MIN_RSSI };
+
+const bosRssiUret = (beaconSayisi: number): Record<string, number> =>
+    Object.fromEntries(Array.from({ length: beaconSayisi }, (_, i) => [`B${i + 1}`, MIN_RSSI]));
+
+export function useBeaconTarama(beaconUuid: string, beaconSayisi: number) {
+    const iosMu = Platform.OS === 'ios';
+
+    const [anlikRssi, setAnlikRssi] = useState<Record<string, number>>({});
+    const [tarayiciDurumu, setTarayiciDurumu] = useState<TarayiciDurumu | null>(null);
+    const [tarayiciHatasi, setTarayiciHatasi] = useState<TarayiciHatasi | null>(null);
+    const [b3FiltreSonucu, setB3FiltreSonucu] = useState<B3FiltreSonucu>(B3_BOS);
+
+    const kalmanB3Ref = useRef(new KalmanFiltresi1B(0.1, 4));
+    const hareketliOrtB3Ref = useRef(new HareketliOrtalamaFiltresi(5));
+
+    const canliRssiRef = useRef<Record<string, number>>(bosRssiUret(beaconSayisi));
+    const sonOlayZamaniRef = useRef<number>(Date.now());
+    const bayatRef = useRef<boolean>(false);
+
+    const b3Guncelle = useCallback((hamB3: number | undefined) => {
+        if (hamB3 === undefined || hamB3 <= MIN_RSSI) return;
+        const ma = hareketliOrtB3Ref.current.guncelle(hamB3);
+        const kalman = kalmanB3Ref.current.guncelle(hamB3);
+        setB3FiltreSonucu({ ham: hamB3, ma: Number(ma.toFixed(1)), kalman: Number(kalman.toFixed(1)) });
+    }, []);
+
+    // Sinyal kesildiÄŸinde veya arka plandan dÃ¶nÃ¼ÅŸte: bayat deÄŸerler ve filtre geÃ§miÅŸi temizlenir
+    const sinyaliSifirla = useCallback(() => {
+        canliRssiRef.current = bosRssiUret(beaconSayisi);
+        setAnlikRssi(bosRssiUret(beaconSayisi));
+        kalmanB3Ref.current.sifirla();
+        hareketliOrtB3Ref.current.sifirla();
+        setB3FiltreSonucu(B3_BOS);
+    }, [beaconSayisi]);
+
+    // iOS dÄ±ÅŸÄ± (simÃ¼lasyon): kayÄ±t dÃ¶ngÃ¼sÃ¼ kendi Ã¼rettiÄŸi deÄŸeri ekrana yazar
+    const simuleRssiYaz = useCallback(
+        (rssi: Record<string, number>) => {
+            setAnlikRssi(rssi);
+            b3Guncelle(rssi.B3);
+        },
+        [b3Guncelle]
+    );
+
+    // iOS: gerÃ§ek tarama. Son olay bayatsa tÃ¼m beacon'lar "yok" dÃ¶ner,
+    // bÃ¶ylece eski deÄŸer taze Ã¶rnek gibi kaydedilmez.
+    const rssiOku = useCallback((): RssiOkuma => {
+        if (bayatRef.current || Date.now() - sonOlayZamaniRef.current > BAYAT_ESIK_MS) {
+            return { rssi: bosRssiUret(beaconSayisi), bayat: true };
+        }
+        return { rssi: { ...canliRssiRef.current }, bayat: false };
+    }, [beaconSayisi]);
+
+    // iOS: gerÃ§ek iBeacon taramasÄ± + durum/hata olaylarÄ±
+    useEffect(() => {
+        if (!iosMu) return;
+
+        if (!tarayiciMevcut) {
+            setTarayiciHatasi({ kod: 'MODUL_YOK', mesaj: 'Beacon modÃ¼lÃ¼ yÃ¼klenemedi.' });
+            return;
+        }
+
+        sonOlayZamaniRef.current = Date.now();
+        bayatRef.current = false;
+
+        const abonelikler: Abonelik[] = [
+            addBeaconListener(({ beacons, zaman }) => {
+                sonOlayZamaniRef.current = Number.isFinite(zaman) ? zaman : Date.now();
+                bayatRef.current = false;
+                setTarayiciHatasi((h) => (h ? null : h)); // ranging canlÄ±: eski hata artÄ±k geÃ§erli deÄŸil
+
+                const guncel = bosRssiUret(beaconSayisi);
+                beacons.forEach((b) => {
+                    // Native zaten rssi === 0 olanlarÄ± eler; yine de geÃ§erli deÄŸerler negatiftir
+                    if (b.minor >= 1 && b.minor <= beaconSayisi && b.rssi < 0) {
+                        guncel[`B${b.minor}`] = Math.max(MIN_RSSI, b.rssi);
+                    }
+                });
+                canliRssiRef.current = guncel;
+                setAnlikRssi(guncel);
+                b3Guncelle(guncel.B3);
+            }),
+            addDurumListener(setTarayiciDurumu),
+            addHataListener(setTarayiciHatasi),
+        ];
+
+        if (!startScanning(beaconUuid)) {
+            setTarayiciHatasi({ kod: 'BASLATMA_HATASI', mesaj: 'Beacon taramasÄ± baÅŸlatÄ±lamadÄ±. Konum/Bluetooth izinlerini kontrol edin.' });
+        }
+
+        const ilkDurum = durumuAl();
+        if (ilkDurum) setTarayiciDurumu(ilkDurum);
+
+        // Olay akÄ±ÅŸÄ± durursa (ranging takÄ±ldÄ±) eski RSSI'yÄ± "gÃ¼ncel" gÃ¶stermeyi bÄ±rak
+        const bayatKontrol = setInterval(() => {
+            if (!bayatRef.current && Date.now() - sonOlayZamaniRef.current > BAYAT_ESIK_MS) {
+                bayatRef.current = true;
+                sinyaliSifirla();
+            }
+        }, 1000);
+
+        return () => {
+            clearInterval(bayatKontrol);
+            abonelikler.forEach((a) => a.remove());
+            stopScanning();
+        };
+    }, [iosMu, beaconUuid, beaconSayisi, b3Guncelle, sinyaliSifirla]);
+
+    // Arka plandan dÃ¶nÃ¼ÅŸte durum yenilenir, bayat deÄŸerler temizlenir
+    useEffect(() => {
+        if (!iosMu || !tarayiciMevcut) return;
+        const abone = AppState.addEventListener('change', (durum) => {
+            if (durum !== 'active') return;
+            sonOlayZamaniRef.current = Date.now();
+            bayatRef.current = false;
+            sinyaliSifirla();
+            const d = durumuAl();
+            if (d) setTarayiciDurumu(d);
+        });
+        return () => abone.remove();
+    }, [iosMu, sinyaliSifirla]);
+
+    return { anlikRssi, tarayiciDurumu, tarayiciHatasi, b3FiltreSonucu, rssiOku, simuleRssiYaz };
+}
+
+========================================
+DOSYA: src\servisler\csv.ts
+========================================
+
+import { MIN_RSSI, referansKoordinati } from '../data/koridorHaritasi';
+import { KayitSatiri } from './kalicilik';
+
+// Excel'in UTF-8'i doÄŸru tanÄ±masÄ± iÃ§in dosya baÅŸÄ±na BOM eklenir
+const UTF8_BOM = '\uFEFF';
+
+export function csvIcerigiUret(kayitlar: KayitSatiri[], beaconSayisi: number): string {
+    const beaconAdlari = Array.from({ length: beaconSayisi }, (_, i) => `B${i + 1}`);
+
+    const baslik = [
+        'timestamp', 'mod', 'nokta_id', 'yon', 'oturum', 'ornek_no', 'waypoint',
+        'kaynak', 'bayat', 'x_m', 'y_m',
+        ...beaconAdlari,
+    ].join(',');
+
+    const satirlar = kayitlar.map((k) => {
+        let x = '';
+        let y = '';
+        if (k.mod === 'REFERANS') {
+            const no = Number(k.noktaId.slice(3)); // "RP_07" -> 7
+            if (Number.isInteger(no) && no >= 1) {
+                const koordinat = referansKoordinati(no - 1);
+                x = String(koordinat.x);
+                y = String(koordinat.y);
+            }
+        }
+
+        const rssiDegerleri = beaconAdlari.map((ad) => k.rssi[ad] ?? MIN_RSSI);
+        const bayat = k.bayat === undefined ? '' : k.bayat ? 1 : 0;
+
+        return [
+            k.timestamp, k.mod, k.noktaId, k.yon, k.oturum, k.ornekNo, k.waypoint,
+            k.kaynak ?? '', bayat, x, y,
+            ...rssiDegerleri,
+        ].join(',');
+    });
+
+    return UTF8_BOM + baslik + '\n' + satirlar.join('\n') + '\n';
+}
+
+========================================
+DOSYA: src\servisler\kalicilik.ts
+========================================
+
+import { Directory, File, Paths } from 'expo-file-system';
+import { Platform } from 'react-native';
+
+export type OlcumModu = 'REFERANS' | 'TEST' | 'DOGRULAMA' | 'YURUME';
+
+export interface KayitSatiri {
+    timestamp: string;
+    mod: OlcumModu;
+    noktaId: string;
+    yon: string;
+    oturum: number;
+    ornekNo: number;
+    waypoint: string;
+    rssi: Record<string, number>;
+    kaynak?: 'IOS' | 'SIM'; // Verinin kaynaÄŸÄ±: gerÃ§ek iBeacon taramasÄ± veya simÃ¼lasyon
+    bayat?: boolean;        // true: o saniye taze beacon olayÄ± yoktu (tÃ¼m deÄŸerler -100)
+}
+
+export interface YuklemeSonucu {
+    satirlar: KayitSatiri[];
+    bozukDosyaSayisi: number;
+}
+
+const KLASOR_ADI = 'aeroguide_olcumler';
+const WEB_ANAHTARI = 'aeroguide_olcumler_v1';
+
+// Bir Ã¶lÃ§Ã¼mÃ¼ (mod + nokta + yÃ¶n + oturum) benzersiz tanÄ±mlayan dosya adÄ± anahtarÄ±
+export function olcumAnahtari(k: Pick<KayitSatiri, 'mod' | 'noktaId' | 'yon' | 'oturum'>): string {
+    return `${k.mod}__${k.noktaId}__${k.yon}__${k.oturum}`.replace(/[^A-Za-z0-9_-]/g, '_');
+}
+
+// ---------------------------------------------------------------------------
+// Web (simÃ¼lasyon): localStorage
+// ---------------------------------------------------------------------------
+function webOku(): Record<string, KayitSatiri[]> {
+    try {
+        const ham = (globalThis as any).localStorage?.getItem(WEB_ANAHTARI);
+        return ham ? JSON.parse(ham) : {};
+    } catch {
+        return {};
+    }
+}
+
+function webYaz(veri: Record<string, KayitSatiri[]>): void {
+    (globalThis as any).localStorage?.setItem(WEB_ANAHTARI, JSON.stringify(veri));
+}
+
+// ---------------------------------------------------------------------------
+// iOS / Android: Ã¶lÃ§Ã¼m baÅŸÄ±na bir JSON dosyasÄ±
+// ---------------------------------------------------------------------------
+function klasor(): Directory {
+    const dizin = new Directory(Paths.document, KLASOR_ADI);
+    if (!dizin.exists) dizin.create();
+    return dizin;
+}
+
+// Bir Ã¶lÃ§Ã¼mÃ¼n tÃ¼m satÄ±rlarÄ±nÄ± (Ã¼zerine yazarak) kaydeder. Hata fÄ±rlatabilir; Ã§aÄŸÄ±ran yakalamalÄ±.
+export function olcumuKaydet(anahtar: string, satirlar: KayitSatiri[]): void {
+    if (Platform.OS === 'web') {
+        const veri = webOku();
+        veri[anahtar] = satirlar;
+        webYaz(veri);
+        return;
+    }
+    const dosya = new File(klasor(), `${anahtar}.json`);
+    if (!dosya.exists) dosya.create();
+    dosya.write(JSON.stringify(satirlar));
+}
+
+export function olcumuSil(anahtar: string): void {
+    if (Platform.OS === 'web') {
+        const veri = webOku();
+        delete veri[anahtar];
+        webYaz(veri);
+        return;
+    }
+    const dosya = new File(klasor(), `${anahtar}.json`);
+    if (dosya.exists) dosya.delete();
+}
+
+export function tumunuSil(): void {
+    if (Platform.OS === 'web') {
+        (globalThis as any).localStorage?.removeItem(WEB_ANAHTARI);
+        return;
+    }
+    const dizin = new Directory(Paths.document, KLASOR_ADI);
+    if (dizin.exists) dizin.delete();
+}
+
+const satirGecerliMi = (s: any): s is KayitSatiri =>
+    s && typeof s.timestamp === 'string' && typeof s.noktaId === 'string' && typeof s.rssi === 'object';
+
+// AÃ§Ä±lÄ±ÅŸta tÃ¼m kayÄ±tlÄ± Ã¶lÃ§Ã¼mleri okur. Bozuk dosyalar atlanÄ±r ve sayÄ±lÄ±r.
+export async function tumunuYukle(): Promise<YuklemeSonucu> {
+    const tumSatirlar: KayitSatiri[] = [];
+    let bozuk = 0;
+
+    const diziyiIsle = (icerik: unknown) => {
+        if (!Array.isArray(icerik)) {
+            bozuk++;
+            return;
+        }
+        for (const s of icerik) if (satirGecerliMi(s)) tumSatirlar.push(s);
+    };
+
+    if (Platform.OS === 'web') {
+        Object.values(webOku()).forEach(diziyiIsle);
+    } else {
+        const dizin = new Directory(Paths.document, KLASOR_ADI);
+        if (dizin.exists) {
+            for (const oge of dizin.list()) {
+                if (!(oge instanceof File) || !oge.name.endsWith('.json')) continue;
+                try {
+                    diziyiIsle(JSON.parse(await oge.text()));
+                } catch {
+                    bozuk++;
+                }
+            }
+        }
+    }
+
+    tumSatirlar.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+    return { satirlar: tumSatirlar, bozukDosyaSayisi: bozuk };
+}
+
+========================================
+DOSYA: src\styles\Appstil.ts
+========================================
+
+import { Platform, StyleSheet } from 'react-native';
+
+// Renk paleti
+export const RENK = {
+    zemin: '#f1f5f9',
+    lacivert: '#0b1b3a',
+    kart: '#ffffff',
+    cizgi: '#e2e8f0',
+    metin: '#0f172a',
+    metinSoluk: '#64748b',
+    ana: '#2563eb',
+    anaAcik: '#dbeafe',
+    yesil: '#16a34a',
+    kirmizi: '#dc2626',
+    turuncu: '#f59e0b',
+};
+
+// Platforma gÃ¶re gÃ¶lge (web'de boxShadow, iOS'ta shadow*, Android'de elevation)
+const golge: any = Platform.select({
+    web: { boxShadow: '0 1px 3px rgba(15,23,42,0.08), 0 1px 2px rgba(15,23,42,0.06)' },
+    default: { elevation: 2, shadowColor: '#0f172a', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.08, shadowRadius: 4 },
+});
+const imlec: any = Platform.select({ web: { cursor: 'pointer' }, default: {} });
+
+export const styles = StyleSheet.create({
+    // Ãœst gÃ¼venli alan (Ã§entik/Dynamic Island) header iÃ§inde App.tsx'ten eklenir
+    container: { flex: 1, backgroundColor: RENK.zemin },
+    scroll: { padding: 16, paddingBottom: 56, maxWidth: 1080, width: '100%', alignSelf: 'center' },
+
+    // ---- Ãœst bant ----
+    header: { backgroundColor: RENK.lacivert, paddingVertical: 14, paddingHorizontal: 16 },
+    headerIc: { flexDirection: 'row', alignItems: 'center', gap: 12, maxWidth: 1080, width: '100%', alignSelf: 'center' },
+    baslik: { fontSize: 20, fontWeight: '800', color: '#ffffff', letterSpacing: 0.3 },
+    altBaslik: { fontSize: 12, color: '#94a3b8', marginTop: 2 },
+    rozet: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: 'rgba(255,255,255,0.12)', paddingVertical: 6, paddingHorizontal: 10, borderRadius: 999 },
+    rozetNokta: { width: 8, height: 8, borderRadius: 4 },
+    rozetYazi: { fontSize: 12, fontWeight: '700', color: '#e2e8f0' },
+
+    // ---- Durum bandÄ± (izin / Bluetooth / depolama uyarÄ±larÄ±) ----
+    durumBandi: { paddingHorizontal: 16, paddingTop: 10, maxWidth: 1080, width: '100%', alignSelf: 'center' },
+    uyariKritik: { color: '#b91c1c', backgroundColor: '#fef2f2' },
+
+    // ---- Sekmeler (segmented control) ----
+    sekmeSerit: { flexDirection: 'row', backgroundColor: RENK.cizgi, borderRadius: 14, padding: 4, marginBottom: 16, maxWidth: 520, width: '100%', alignSelf: 'center' },
+    sekme: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 10, ...imlec },
+    sekmeAktif: { backgroundColor: '#ffffff', ...golge },
+    sekmeYazi: { fontSize: 14, fontWeight: '700', color: RENK.metinSoluk },
+    sekmeYaziAktif: { color: RENK.ana },
+
+    // ---- Kartlar ----
+    kart: { backgroundColor: RENK.kart, borderRadius: 16, padding: 16, marginBottom: 14, borderWidth: 1, borderColor: RENK.cizgi, ...golge },
+    etiket: { fontSize: 13, fontWeight: '700', color: RENK.metinSoluk, marginBottom: 10, textTransform: 'uppercase', letterSpacing: 0.6 },
+    uyariYazi: { fontSize: 13, fontWeight: '600', color: '#92400e', backgroundColor: '#fef3c7', padding: 10, borderRadius: 10, marginBottom: 10, overflow: 'hidden' },
+    altBilgi: { fontSize: 12, fontWeight: '600', color: RENK.metinSoluk, textAlign: 'center', marginTop: 10 },
+    basariYazi: { fontSize: 13, fontWeight: '700', color: RENK.yesil, textAlign: 'center', marginTop: 10 },
+    veriKolon: { width: '100%', maxWidth: 720, alignSelf: 'center' },
+
+    // ---- SeÃ§im butonlarÄ± (hap ÅŸeklinde) ----
+    satir: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+    secimButon: { minHeight: 44, justifyContent: 'center', paddingVertical: 8, paddingHorizontal: 14, borderRadius: 999, backgroundColor: '#f1f5f9', borderWidth: 1, borderColor: RENK.cizgi, ...imlec },
+    secimButonAktif: { backgroundColor: RENK.ana, borderColor: RENK.ana },
+    secimYazi: { fontSize: 13, fontWeight: '700', color: '#334155' },
+    secimYaziAktif: { color: '#fff' },
+    noktaKontrol: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+    okButon: { minHeight: 44, justifyContent: 'center', backgroundColor: '#f1f5f9', borderWidth: 1, borderColor: RENK.cizgi, paddingHorizontal: 14, borderRadius: 12, ...imlec },
+    okYazi: { fontWeight: '700', color: RENK.metin },
+    aktifNoktaYazi: { fontSize: 22, fontWeight: '800', color: RENK.ana, flexShrink: 1, textAlign: 'center' },
+
+    // ---- KayÄ±t kontrolÃ¼ ----
+    sayacYazi: { fontSize: 20, fontWeight: '800', textAlign: 'center', marginBottom: 10, color: RENK.metin },
+    ilerlemeCubugu: { height: 8, backgroundColor: RENK.cizgi, borderRadius: 4, overflow: 'hidden', marginBottom: 14 },
+    ilerlemeDolgu: { height: '100%', backgroundColor: RENK.yesil, borderRadius: 4 },
+    anaButon: { padding: 15, borderRadius: 12, alignItems: 'center', ...imlec },
+    baslatButon: { backgroundColor: RENK.yesil },
+    durdurButon: { backgroundColor: RENK.kirmizi },
+    waypointButon: { backgroundColor: '#0284c7', padding: 15, borderRadius: 12, alignItems: 'center', marginTop: 10, ...imlec },
+    exportButon: { backgroundColor: '#7c3aed', padding: 15, borderRadius: 12, alignItems: 'center', ...imlec },
+    silButon: { backgroundColor: RENK.kirmizi, marginTop: 8 },
+    anaButonYazi: { color: '#fff', fontWeight: '800', fontSize: 15, textAlign: 'center' },
+
+    // ---- Beacon sinyal kutularÄ± ----
+    // %22 x 4 + 3 boÅŸluk: dar ekranlarda (320px) satÄ±r kÄ±rÄ±lmasÄ±n diye %23'ten dÃ¼ÅŸÃ¼rÃ¼ldÃ¼
+    beaconGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between' },
+    beaconKutu: { width: '22%', backgroundColor: '#f8fafc', paddingVertical: 10, paddingHorizontal: 6, borderRadius: 12, alignItems: 'center', borderWidth: 1, borderColor: RENK.cizgi },
+    beaconKutuVurgulu: { borderColor: RENK.yesil, borderWidth: 2 },
+    beaconAd: { fontWeight: '800', color: RENK.metin, textAlign: 'center' },
+    beaconDeger: { fontSize: 12, color: RENK.kirmizi, fontWeight: '700', marginTop: 2, textAlign: 'center' },
+    sinyalCubuk: { height: 6, width: '100%', backgroundColor: RENK.cizgi, borderRadius: 3, overflow: 'hidden', marginTop: 6 },
+    sinyalDolgu: { height: '100%', borderRadius: 3 },
+
+    // ---- CanlÄ± filtreleme kutusu ----
+    filtreKutu: { width: '30%' },
+    maDeger: { color: '#0284c7' },
+    kalmanDeger: { color: '#16a34a' },
+});
+
+========================================
+DOSYA: src\yardimcilar\dialog.ts
+========================================
+
+import { Alert, Platform } from 'react-native';
+
+// Alert.alert web'de Ã§alÄ±ÅŸmaz; platforma uygun uyarÄ±/onay yardÄ±mcÄ±larÄ±
+export const bilgiVer = (baslik: string, mesaj: string) => {
+    if (Platform.OS === 'web') (globalThis as any).alert(`${baslik}\n\n${mesaj}`);
+    else Alert.alert(baslik, mesaj);
+};
+
+// Alert.alert geri Ã§aÄŸÄ±rÄ±m (callback) ile Ã§alÄ±ÅŸÄ±r; "await" ile kullanÄ±lamaz.
+// Burada kullanÄ±cÄ± "Evet" veya "Ä°ptal" diyene kadar bekleyen bir Promise<boolean>'a sarÄ±lÄ±yor,
+// bÃ¶ylece Ã§aÄŸÄ±ran yerde `if (await onayIste(...))` yazÄ±labiliyor. Web'de aynÄ± iÅŸ confirm() ile yapÄ±lÄ±r.
+export const onayIste = (baslik: string, mesaj: string): Promise<boolean> => {
+    if (Platform.OS === 'web') return Promise.resolve((globalThis as any).confirm(`${baslik}\n\n${mesaj}`));
+    return new Promise((resolve) =>
+        Alert.alert(
+            baslik,
+            mesaj,
+            [
+                { text: 'Ä°ptal', style: 'cancel', onPress: () => resolve(false) },
+                { text: 'Evet', style: 'destructive', onPress: () => resolve(true) },
+            ],
+            { cancelable: true, onDismiss: () => resolve(false) }
+        )
+    );
+};
+
+========================================
+DOSYA: src\yardimcilar\durumMesajlari.ts
+========================================
+
+import { TarayiciDurumu, TarayiciHatasi, tarayiciMevcut } from '../../modules/expo-ibeacon-scanner';
+
+export interface DurumMesaji {
+    metin: string;
+    kritik: boolean;
+}
+
+// Native durum ve hata bilgisinden kullanÄ±cÄ±ya gÃ¶sterilecek mesajlarÄ± Ã¼retir
+export function durumMesajlariUret(durum: TarayiciDurumu | null, hata: TarayiciHatasi | null): DurumMesaji[] {
+    const liste: DurumMesaji[] = [];
+
+    if (!tarayiciMevcut) {
+        liste.push({
+            kritik: true,
+            metin: 'Beacon modÃ¼lÃ¼ yÃ¼klenemedi. Expo Go desteklenmez; development build (expo run:ios) kullanÄ±n.',
+        });
+    }
+
+    if (durum) {
+        if (durum.konumIzni === 'reddedildi') {
+            liste.push({ kritik: true, metin: "Konum izni reddedildi. Ayarlar > AeroGuide > Konum'dan izin verin." });
+        } else if (durum.konumIzni === 'kisitli') {
+            liste.push({ kritik: true, metin: 'Konum eriÅŸimi kÄ±sÄ±tlÄ± (Ekran SÃ¼resi veya cihaz yÃ¶netimi). Beacon taranamaz.' });
+        } else if (durum.konumIzni === 'belirlenmedi') {
+            liste.push({ kritik: false, metin: 'Konum izni bekleniyor. Ä°zin penceresinde "UygulamayÄ± KullanÄ±rken Ä°zin Ver" seÃ§in.' });
+        }
+
+        if (durum.konumIzni !== 'reddedildi' && durum.konumIzni !== 'kisitli' && !durum.tamKonum) {
+            liste.push({ kritik: false, metin: "Kesin Konum kapalÄ±. Ayarlar'dan 'Kesin Konum'u aÃ§Ä±n; aksi halde beacon sinyali gÃ¼venilmez." });
+        }
+
+        if (durum.bluetooth === 'kapali') {
+            liste.push({ kritik: true, metin: 'Bluetooth kapalÄ±. Beacon sinyali alÄ±namaz.' });
+        } else if (durum.bluetooth === 'izinsiz') {
+            liste.push({ kritik: true, metin: "Bluetooth izni verilmedi. Ayarlar > AeroGuide > Bluetooth'tan izin verin." });
+        } else if (durum.bluetooth === 'desteklenmiyor') {
+            liste.push({ kritik: true, metin: 'Bu cihaz Bluetooth LE desteklemiyor.' });
+        }
+    }
+
+    // Ä°zin ve yaklaÅŸÄ±k konum zaten yukarÄ±da ele alÄ±ndÄ±; tekrar gÃ¶stermemek iÃ§in ayÄ±klanÄ±r
+    if (hata && hata.kod !== 'IZIN_YOK' && hata.kod !== 'YAKLASIK_KONUM') {
+        liste.push({ kritik: true, metin: hata.mesaj });
+    }
+
+    return liste;
+}
+
+========================================
+DOSYA: app.json
+========================================
+
+{
+  "expo": {
+    "name": "aeroguide-olcum",
+    "slug": "aeroguide-olcum",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#ffffff"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.aeroguide.olcum",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "KapalÄ± alan navigasyon testleri kapsamÄ±nda BLE beacon sinyallerini okumak iÃ§in konum izni gereklidir.",
+        "NSBluetoothAlwaysUsageDescription": "Bluetooth durumunu izlemek ve beacon sinyallerini okumak iÃ§in Bluetooth eriÅŸimi gereklidir.",
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#1e3a8a"
+      }
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "21a92db9-5fc8-46e7-90a2-6e69a1bdc054"
+      }
+    }
+  }
+}
+
+
+========================================
+DOSYA: App.tsx
+========================================
+
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { Text, View, TouchableOpacity, ScrollView, Platform, AppState, Vibration } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { File, Paths } from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
+import { useBeaconTarama } from './src/hooks/useBeaconTarama';
+import { CanliFiltreKarti } from './src/components/CanliFiltreKarti';
+import { CanliNavigasyonEkrani } from './src/components/CanliNavigasyonEkrani';
+import { referansKoordinati, simuleRssiVektoru, MIN_RSSI } from './src/data/koridorHaritasi';
+import {
+  KayitSatiri,
+  OlcumModu,
+  olcumAnahtari,
+  olcumuKaydet,
+  olcumuSil,
+  tumunuSil,
+  tumunuYukle,
+} from './src/servisler/kalicilik';
+import { csvIcerigiUret } from './src/servisler/csv';
+import { bilgiVer, onayIste } from './src/yardimcilar/dialog';
+import { DurumMesaji, durumMesajlariUret } from './src/yardimcilar/durumMesajlari';
+import { tarayiciMevcut } from './modules/expo-ibeacon-scanner';
+import { styles, RENK } from './src/styles/Appstil';
+
+interface OlcumAyari {
+  mod: OlcumModu;
+  noktaId: string;
+  yon: string;
+  oturum: number;
+  seciliNoktaIndex: number;
+}
+
+const BEACON_UUID = 'E2C56DB5-DFFB-48D2-B060-D0F5A71096E0';
+const BEACON_SAYISI = 8;
+const ORNEK_HEDEFI = 30;
+const YURUME_UZUNLUK_M = 60;
+const WAYPOINT_ARALIK_M = 6;
+const MAX_WAYPOINT = YURUME_UZUNLUK_M / WAYPOINT_ARALIK_M + 1; // WP_01 (0m) ... WP_11 (60m)
+const MIN_GORUNEN_BEACON = 3; // Bunun altÄ±nda konum kestirimi gÃ¼venilmez
+const EKRAN_AC_KALSIN_ETIKETI = 'aeroguide-olcum';
+
+const REFERANS_NOKTALARI = Array.from({ length: 54 }, (_, i) => `RP_${String(i + 1).padStart(2, '0')}`);
+const TEST_NOKTALARI = Array.from({ length: 24 }, (_, i) => `TP_${String(i + 1).padStart(2, '0')}`);
+const DOGRULAMA_NOKTALARI = Array.from({ length: 10 }, (_, i) => `VP_${String(i + 1).padStart(2, '0')}`);
+const YONLER = ['0Â°', '90Â°', '180Â°', '270Â°'];
+
+// RSSI (-100..-45) -> %0..%100 Ã§ubuk doluluÄŸu ve renk
+const rssiYuzde = (r?: number) => (r === undefined || r <= MIN_RSSI ? 0 : Math.max(0, Math.min(100, ((r + 100) / 55) * 100)));
+const rssiRenk = (r?: number) => (r === undefined || r <= MIN_RSSI ? RENK.cizgi : r > -65 ? RENK.yesil : r > -80 ? RENK.turuncu : RENK.kirmizi);
+
+function Uygulama() {
+  const insets = useSafeAreaInsets();
+  const iosMu = Platform.OS === 'ios';
+
+  const [aktifEkran, setAktifEkran] = useState<'NAVIGASYON' | 'VERI'>('NAVIGASYON');
+
+  const [mod, setMod] = useState<OlcumModu>('REFERANS');
+  const [seciliNoktaIndex, setSeciliNoktaIndex] = useState<number>(0);
+  const [yon, setYon] = useState<string>('0Â°');
+  const [oturum, setOturum] = useState<number>(1);
+  const [kayitAktif, setKayitAktif] = useState<boolean>(false);
+  const [ornekSayaci, setOrnekSayaci] = useState<number>(0);
+  const [bayatSayaci, setBayatSayaci] = useState<number>(0);
+  const [sonMesaj, setSonMesaj] = useState<string | null>(null);
+  const [kayitlar, setKayitlar] = useState<KayitSatiri[]>([]);
+  const [waypointSayaci, setWaypointSayaci] = useState<number>(1);
+
+  // KalÄ±cÄ± depolama durumu
+  const [verilerYuklendi, setVerilerYuklendi] = useState<boolean>(false);
+  const [depolamaHatasi, setDepolamaHatasi] = useState<string | null>(null);
+
+  // Beacon taramasÄ± (iOS) ve canlÄ± sinyal durumu
+  const { anlikRssi, tarayiciDurumu, tarayiciHatasi, b3FiltreSonucu, rssiOku: iosRssiOku, simuleRssiYaz } =
+    useBeaconTarama(BEACON_UUID, BEACON_SAYISI);
+
+  const ornekRef = useRef<number>(0); // SayaÃ§: state gÃ¼ncelleyicisi iÃ§inde yan etki oluÅŸmasÄ±n diye ref
+  const waypointRef = useRef<number>(1);
+  const islemdeRef = useRef<boolean>(false); // Onay penceresi beklenirken Ã§ift basÄ±ÅŸÄ± engeller
+
+  // KayÄ±tlarÄ±n tek doÄŸru kaynaÄŸÄ±. State yalnÄ±zca ekranÄ± gÃ¼ncellemek iÃ§in bunun kopyasÄ±nÄ± tutar;
+  // zamanlayÄ±cÄ± ve kalÄ±cÄ± yazma her zaman gÃ¼ncel diziyi buradan okur.
+  const kayitlarRef = useRef<KayitSatiri[]>([]);
+
+  const kayitAktifRef = useRef<boolean>(false);
+  const arkaPlanUyarisiRef = useRef<boolean>(false);
+
+  const aktifNoktaListesi =
+    mod === 'REFERANS' ? REFERANS_NOKTALARI : mod === 'TEST' ? TEST_NOKTALARI : DOGRULAMA_NOKTALARI;
+  const aktifNoktaAdi = mod === 'YURUME' ? 'YURUME_PARKURU_60M' : aktifNoktaListesi[seciliNoktaIndex] ?? aktifNoktaListesi[0];
+  const efektifYon = mod === 'REFERANS' ? yon : '0Â°';
+
+  // ZamanlayÄ±cÄ±nÄ±n her zaman GÃœNCEL ayarlarÄ± gÃ¶rmesi iÃ§in (stale closure Ã§Ã¶zÃ¼mÃ¼).
+  // Ref'ler render sÄ±rasÄ±nda deÄŸil, render sonrasÄ± effect iÃ§inde gÃ¼ncellenir.
+  const ayarRef = useRef<OlcumAyari>({ mod, noktaId: aktifNoktaAdi, yon: efektifYon, oturum, seciliNoktaIndex });
+  useEffect(() => {
+    ayarRef.current = { mod, noktaId: aktifNoktaAdi, yon: efektifYon, oturum, seciliNoktaIndex };
+    kayitAktifRef.current = kayitAktif;
+  });
+
+  // Tamamlanan Ã¶lÃ§Ã¼m sayÄ±sÄ± ve seÃ§ili Ã¶lÃ§Ã¼mÃ¼n mevcut satÄ±r sayÄ±sÄ±
+  const { tamamlananOlcum, mevcutSatirSayisi } = useMemo(() => {
+    const sayac = new Map<string, number>();
+    for (const k of kayitlar) {
+      if (k.oturum !== oturum || k.mod !== mod || k.waypoint !== '-') continue;
+      const anahtar = olcumAnahtari(k);
+      sayac.set(anahtar, (sayac.get(anahtar) ?? 0) + 1);
+    }
+    let tamam = 0;
+    sayac.forEach((n) => {
+      if (n >= ORNEK_HEDEFI) tamam++;
+    });
+    const seciliAnahtar = olcumAnahtari({ mod, noktaId: aktifNoktaAdi, yon: efektifYon, oturum });
+    return { tamamlananOlcum: tamam, mevcutSatirSayisi: sayac.get(seciliAnahtar) ?? 0 };
+  }, [kayitlar, oturum, mod, aktifNoktaAdi, efektifYon]);
+
+  const toplamOlcum = mod === 'REFERANS' ? REFERANS_NOKTALARI.length * YONLER.length : aktifNoktaListesi.length;
+
+  // ---- KalÄ±cÄ± depolama yardÄ±mcÄ±larÄ± ----
+
+  // Yeni satÄ±rÄ± belleÄŸe ekler ve ait olduÄŸu Ã¶lÃ§Ã¼mÃ¼n dosyasÄ±nÄ± diske yazar
+  const satirEkle = (satir: KayitSatiri) => {
+    kayitlarRef.current = [...kayitlarRef.current, satir];
+    setKayitlar(kayitlarRef.current);
+
+    const anahtar = olcumAnahtari(satir);
+    try {
+      olcumuKaydet(anahtar, kayitlarRef.current.filter((k) => olcumAnahtari(k) === anahtar));
+      setDepolamaHatasi((h) => (h ? null : h));
+    } catch (e) {
+      setDepolamaHatasi(`Ã–lÃ§Ã¼m diske yazÄ±lamadÄ± (${String(e)}). Depolama alanÄ±nÄ± kontrol edin; veriyi CSV olarak dÄ±ÅŸa aktarÄ±n.`);
+    }
+  };
+
+  // Tek bir Ã¶lÃ§Ã¼mÃ¼n satÄ±rlarÄ±nÄ± hem bellekten hem diskten siler
+  const olcumuTamamenSil = (hedef: Pick<KayitSatiri, 'mod' | 'noktaId' | 'yon' | 'oturum'>) => {
+    const anahtar = olcumAnahtari(hedef);
+    kayitlarRef.current = kayitlarRef.current.filter((k) => olcumAnahtari(k) !== anahtar);
+    setKayitlar(kayitlarRef.current);
+    try {
+      olcumuSil(anahtar);
+    } catch (e) {
+      setDepolamaHatasi(`Eski Ã¶lÃ§Ã¼m diskten silinemedi (${String(e)}).`);
+    }
+  };
+
+  // AÃ§Ä±lÄ±ÅŸta: Ã¶nceki oturumlardan kalan Ã¶lÃ§Ã¼mleri geri yÃ¼kle
+  useEffect(() => {
+    let iptal = false;
+    (async () => {
+      try {
+        const { satirlar, bozukDosyaSayisi } = await tumunuYukle();
+        if (iptal) return;
+        if (satirlar.length > 0) {
+          kayitlarRef.current = [...satirlar, ...kayitlarRef.current];
+          setKayitlar(kayitlarRef.current);
+        }
+        setVerilerYuklendi(true);
+        if (satirlar.length > 0 || bozukDosyaSayisi > 0) {
+          bilgiVer(
+            'KayÄ±tlÄ± Veriler YÃ¼klendi',
+            `${satirlar.length} satÄ±r Ã¶nceki oturumdan geri yÃ¼klendi.` +
+            (bozukDosyaSayisi > 0 ? `\n${bozukDosyaSayisi} bozuk Ã¶lÃ§Ã¼m dosyasÄ± atlandÄ± (uygulama Ã¶lÃ§Ã¼m sÄ±rasÄ±nda kapanmÄ±ÅŸ olabilir).` : '')
+          );
+        }
+      } catch (e) {
+        if (iptal) return;
+        setVerilerYuklendi(true);
+        setDepolamaHatasi(`KayÄ±tlÄ± veriler okunamadÄ± (${String(e)}).`);
+      }
+    })();
+    return () => {
+      iptal = true;
+    };
+  }, []);
+
+  // Ã–lÃ§Ã¼m sÄ±rasÄ±nda ekran kilitlenmesin (30 sn'lik Ã¶lÃ§Ã¼m kilitle bozulmasÄ±n)
+  useEffect(() => {
+    if (!kayitAktif) return;
+    activateKeepAwakeAsync(EKRAN_AC_KALSIN_ETIKETI).catch(() => { });
+    return () => {
+      Promise.resolve(deactivateKeepAwake(EKRAN_AC_KALSIN_ETIKETI)).catch(() => { });
+    };
+  }, [kayitAktif]);
+
+  // Arka plana geÃ§iÅŸte kayÄ±t durdurulur (JS zamanlayÄ±cÄ±larÄ± askÄ±ya alÄ±nÄ±r), dÃ¶nÃ¼ÅŸte kullanÄ±cÄ± uyarÄ±lÄ±r
+  useEffect(() => {
+    const abone = AppState.addEventListener('change', (durum) => {
+      if (durum === 'background') {
+        if (kayitAktifRef.current) {
+          setKayitAktif(false);
+          arkaPlanUyarisiRef.current = true;
+        }
+        return;
+      }
+      if (durum === 'active' && arkaPlanUyarisiRef.current) {
+        arkaPlanUyarisiRef.current = false;
+        bilgiVer(
+          'KayÄ±t Durduruldu',
+          'Uygulama arka plana geÃ§tiÄŸi iÃ§in Ã¶lÃ§Ã¼m yarÄ±da kesildi. YarÄ±m kalan satÄ±rlar diskte duruyor; bu Ã¶lÃ§Ã¼mÃ¼ yeniden baÅŸlatÄ±n (eski satÄ±rlar silinmek Ã¼zere onay istenecek).'
+        );
+      }
+    });
+    return () => abone.remove();
+  }, []);
+
+  // iOS: gerÃ§ek tarama (bayatsa bayat=true). iOS dÄ±ÅŸÄ±: seÃ§ili noktaya gÃ¶re tutarlÄ± simÃ¼lasyon.
+  const rssiOku = (): { rssi: Record<string, number>; bayat: boolean } => {
+    if (iosMu) return iosRssiOku();
+
+    const a = ayarRef.current;
+    let x = 3;
+    let y = 0;
+    if (a.mod === 'REFERANS') {
+      const k = referansKoordinati(a.seciliNoktaIndex);
+      x = k.x;
+      y = k.y;
+    } else if (a.mod === 'TEST') {
+      y = a.seciliNoktaIndex * 3;
+    } else if (a.mod === 'DOGRULAMA') {
+      y = a.seciliNoktaIndex * 7 + 1.5;
+    } else {
+      y = Math.min(YURUME_UZUNLUK_M, ornekRef.current * 1.2); // ~1.2 m/s yÃ¼rÃ¼yÃ¼ÅŸ
+    }
+    return {
+      rssi: Object.fromEntries(simuleRssiVektoru(x, y).map((r, i) => [`B${i + 1}`, r])),
+      bayat: false,
+    };
+  };
+
+  // Ã–lÃ§Ã¼m bitince seÃ§imi otomatik sonraki yÃ¶ne / noktaya ilerletir (Ã¶lÃ§Ã¼mÃ¼ baÅŸlatmaz)
+  const sonrakiOlcumeGec = (a: OlcumAyari) => {
+    if (a.mod === 'REFERANS') {
+      const yonIndeksi = YONLER.indexOf(a.yon);
+      if (yonIndeksi >= 0 && yonIndeksi < YONLER.length - 1) {
+        setYon(YONLER[yonIndeksi + 1]);
+      } else {
+        setYon(YONLER[0]);
+        setSeciliNoktaIndex((i) => Math.min(REFERANS_NOKTALARI.length - 1, i + 1));
+      }
+    } else if (a.mod === 'TEST') {
+      setSeciliNoktaIndex((i) => Math.min(TEST_NOKTALARI.length - 1, i + 1));
+    } else if (a.mod === 'DOGRULAMA') {
+      setSeciliNoktaIndex((i) => Math.min(DOGRULAMA_NOKTALARI.length - 1, i + 1));
+    }
+    setSonMesaj(`âœ“ ${a.noktaId}${a.mod === 'REFERANS' ? ` / ${a.yon}` : ''} tamamlandÄ±. SÄ±radaki Ã¶lÃ§Ã¼me geÃ§ildi.`);
+    setOrnekSayaci(0);
+  };
+
+  // KayÄ±t dÃ¶ngÃ¼sÃ¼: yalnÄ±zca kayitAktif deÄŸiÅŸince kurulur; sayaÃ§ ref'te tutulur
+  useEffect(() => {
+    if (!kayitAktif) return;
+
+    const timer = setInterval(() => {
+      const a = ayarRef.current;
+      const { rssi: okunan, bayat } = rssiOku();
+      if (!iosMu) simuleRssiYaz(okunan);
+
+      ornekRef.current += 1;
+      const n = ornekRef.current;
+      setOrnekSayaci(n);
+      if (bayat) setBayatSayaci((s) => s + 1);
+
+      satirEkle({
+        timestamp: new Date().toISOString(),
+        mod: a.mod,
+        noktaId: a.noktaId,
+        yon: a.yon,
+        oturum: a.oturum,
+        ornekNo: n,
+        waypoint: '-',
+        rssi: okunan,
+        kaynak: iosMu ? 'IOS' : 'SIM',
+        bayat,
+      });
+
+      if (a.mod !== 'YURUME' && n >= ORNEK_HEDEFI) {
+        setKayitAktif(false);
+        Vibration.vibrate(300);
+        sonrakiOlcumeGec(a);
+      }
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [kayitAktif]);
+
+  // Ã–lÃ§Ã¼mÃ¼ engelleyen bir durum varsa aÃ§Ä±klamasÄ±nÄ± dÃ¶ndÃ¼rÃ¼r
+  const kayitEngeli = (): string | null => {
+    if (!verilerYuklendi) return 'KayÄ±tlÄ± veriler yÃ¼kleniyor, birkaÃ§ saniye bekleyin.';
+    if (!iosMu) return null;
+    if (!tarayiciMevcut) return 'Beacon modÃ¼lÃ¼ yÃ¼klenemedi. Development build kullandÄ±ÄŸÄ±nÄ±zdan emin olun.';
+    if (!tarayiciDurumu) return null;
+    if (tarayiciDurumu.konumIzni === 'reddedildi' || tarayiciDurumu.konumIzni === 'kisitli') {
+      return "Konum izni yok. Ayarlar > AeroGuide > Konum'dan izin verin.";
+    }
+    if (tarayiciDurumu.bluetooth === 'kapali' || tarayiciDurumu.bluetooth === 'izinsiz') {
+      return 'Bluetooth kapalÄ± veya izinsiz. Ã–lÃ§Ã¼mden Ã¶nce Bluetooth eriÅŸimini aÃ§Ä±n.';
+    }
+    return null;
+  };
+
+  const kaydiBaslatDurdur = async () => {
+    if (kayitAktif) {
+      setKayitAktif(false);
+      return;
+    }
+    if (islemdeRef.current) return; // onay penceresi aÃ§Ä±kken ikinci basÄ±ÅŸÄ± yok say
+    islemdeRef.current = true;
+
+    try {
+      const engel = kayitEngeli();
+      if (engel) {
+        bilgiVer('Ã–lÃ§Ã¼m BaÅŸlatÄ±lamadÄ±', engel);
+        return;
+      }
+
+      const hedefOlcum = { mod, noktaId: aktifNoktaAdi, yon: efektifYon, oturum };
+      const ayniOlcum = (k: KayitSatiri) =>
+        k.mod === mod && k.noktaId === aktifNoktaAdi && k.yon === efektifYon && k.oturum === oturum;
+
+      if (kayitlarRef.current.some(ayniOlcum)) {
+        const onay = await onayIste(
+          'Bu Ã¶lÃ§Ã¼m zaten var',
+          `${aktifNoktaAdi} / ${efektifYon} / Oturum ${oturum} iÃ§in kayÄ±t mevcut. Eski kayÄ±tlar silinip yeniden Ã¶lÃ§Ã¼lsÃ¼n mÃ¼?`
+        );
+        if (!onay) return;
+        olcumuTamamenSil(hedefOlcum);
+      }
+
+      ornekRef.current = 0;
+      waypointRef.current = 1;
+      setOrnekSayaci(0);
+      setBayatSayaci(0);
+      setSonMesaj(null);
+      setWaypointSayaci(1);
+      setKayitAktif(true);
+    } finally {
+      islemdeRef.current = false;
+    }
+  };
+
+  const waypointIsaretle = () => {
+    if (waypointRef.current > MAX_WAYPOINT) {
+      bilgiVer('Parkur TamamlandÄ±', `En fazla ${MAX_WAYPOINT} ara nokta iÅŸaretlenebilir.`);
+      return;
+    }
+    const wp = waypointRef.current;
+    const { rssi, bayat } = rssiOku();
+    satirEkle({
+      timestamp: new Date().toISOString(),
+      mod: 'YURUME',
+      noktaId: 'YURUME_PARKURU_60M',
+      yon: '0Â°',
+      oturum,
+      ornekNo: ornekRef.current,
+      waypoint: `WP_${String(wp).padStart(2, '0')} (${(wp - 1) * WAYPOINT_ARALIK_M}m)`,
+      rssi,
+      kaynak: iosMu ? 'IOS' : 'SIM',
+      bayat,
+    });
+    waypointRef.current = wp + 1;
+    setWaypointSayaci(wp + 1);
+  };
+
+  const verileriTemizle = async () => {
+    if (kayitlarRef.current.length === 0) return;
+    if (
+      await onayIste(
+        'TÃ¼m Veriler Silinsin mi?',
+        `${kayitlarRef.current.length} satÄ±r telefondan kalÄ±cÄ± olarak silinecek. CSV'yi dÄ±ÅŸa aktardÄ±nÄ±z mÄ±?`
+      )
+    ) {
+      kayitlarRef.current = [];
+      setKayitlar([]);
+      setOrnekSayaci(0);
+      setBayatSayaci(0);
+      setSonMesaj(null);
+      ornekRef.current = 0;
+      try {
+        tumunuSil();
+      } catch (e) {
+        setDepolamaHatasi(`KayÄ±tlÄ± veriler diskten silinemedi (${String(e)}).`);
+      }
+    }
+  };
+
+  const csvDisaAktar = async () => {
+    if (kayitlarRef.current.length === 0) {
+      bilgiVer('UyarÄ±', 'HenÃ¼z kaydedilmiÅŸ bir Ã¶lÃ§Ã¼m verisi yok.');
+      return;
+    }
+
+    const csvIcerik = csvIcerigiUret(kayitlarRef.current, BEACON_SAYISI);
+    const dosyaAdi = `aeroguide_rssi_${Date.now()}.csv`;
+
+    try {
+      if (Platform.OS === 'web') {
+        const blob = new Blob([csvIcerik], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = dosyaAdi;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        return;
+      }
+
+      const dosya = new File(Paths.document, dosyaAdi);
+      dosya.create();
+      dosya.write(csvIcerik);
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(dosya.uri);
+      } else {
+        bilgiVer('Kaydedildi', `Dosya ÅŸuraya kaydedildi:\n${dosya.uri}`);
+      }
+    } catch (e) {
+      bilgiVer('DÄ±ÅŸa Aktarma HatasÄ±', String(e));
+    }
+  };
+
+  const pasif = kayitAktif && { opacity: 0.4 };
+
+  const durumMesajlari: DurumMesaji[] = [
+    ...(iosMu ? durumMesajlariUret(tarayiciDurumu, tarayiciHatasi) : []),
+    ...(depolamaHatasi ? [{ kritik: true, metin: depolamaHatasi }] : []),
+  ];
+  const iosTaramaAktif = iosMu && tarayiciDurumu?.taramaAktif === true;
+  const rozetRenk = iosMu ? (iosTaramaAktif ? '#22c55e' : RENK.kirmizi) : RENK.turuncu;
+  const rozetMetin = iosMu ? (iosTaramaAktif ? 'CanlÄ± (iOS)' : 'Tarama KapalÄ±') : 'SimÃ¼lasyon';
+  const gorunenBeaconSayisi = Object.values(anlikRssi).filter((r) => r > MIN_RSSI).length;
+
+  return (
+    <View style={styles.container}>
+      <StatusBar style="light" />
+
+      {/* ÃœST BANT (Ã¼st boÅŸluk: Ã§entik / Dynamic Island / durum Ã§ubuÄŸu) */}
+      <View style={[styles.header, { paddingTop: insets.top + 14 }]}>
+        <View style={styles.headerIc}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.baslik}>AeroGuide</Text>
+            <Text style={styles.altBaslik}>Ä°Ã§ Mekan Navigasyon</Text>
+          </View>
+          <View style={styles.rozet}>
+            <View style={[styles.rozetNokta, { backgroundColor: rozetRenk }]} />
+            <Text style={styles.rozetYazi}>{rozetMetin}</Text>
+          </View>
+        </View>
+      </View>
+
+      {/* DURUM BANDI: izin / Bluetooth / ranging / depolama hatalarÄ± */}
+      {durumMesajlari.length > 0 && (
+        <View style={styles.durumBandi}>
+          {durumMesajlari.map((m) => (
+            <Text key={m.metin} style={[styles.uyariYazi, m.kritik && styles.uyariKritik]}>
+              {m.kritik ? 'â›” ' : 'âš ï¸ '}
+              {m.metin}
+            </Text>
+          ))}
+        </View>
+      )}
+
+      <ScrollView contentContainerStyle={[styles.scroll, { paddingBottom: 56 + insets.bottom }]}>
+        {/* SEKMELER */}
+        <View style={styles.sekmeSerit}>
+          <TouchableOpacity
+            disabled={kayitAktif}
+            style={[styles.sekme, aktifEkran === 'NAVIGASYON' && styles.sekmeAktif, pasif]}
+            onPress={() => setAktifEkran('NAVIGASYON')}
+          >
+            <Text style={[styles.sekmeYazi, aktifEkran === 'NAVIGASYON' && styles.sekmeYaziAktif]}>ğŸ§­ Navigasyon</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            disabled={kayitAktif}
+            style={[styles.sekme, aktifEkran === 'VERI' && styles.sekmeAktif, pasif]}
+            onPress={() => setAktifEkran('VERI')}
+          >
+            <Text style={[styles.sekmeYazi, aktifEkran === 'VERI' && styles.sekmeYaziAktif]}>ğŸ“¡ Veri Toplama</Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* Navigasyon ekranÄ± unmount edilmez, yalnÄ±zca gizlenir: konum ve filtre durumu kaybolmaz */}
+        <View style={{ display: aktifEkran === 'NAVIGASYON' ? 'flex' : 'none' }}>
+          <CanliNavigasyonEkrani canliRssiMap={anlikRssi} aktif={aktifEkran === 'NAVIGASYON'} />
+        </View>
+
+        {aktifEkran === 'VERI' && (
+          <View style={styles.veriKolon}>
+            {/* 1. MOD SEÃ‡Ä°MÄ° */}
+            <View style={styles.kart}>
+              <Text style={styles.etiket}>1. Ã–lÃ§Ã¼m Modu SeÃ§in</Text>
+              <View style={styles.satir}>
+                {(['REFERANS', 'TEST', 'DOGRULAMA', 'YURUME'] as OlcumModu[]).map((m) => (
+                  <TouchableOpacity
+                    key={m}
+                    disabled={kayitAktif}
+                    style={[styles.secimButon, mod === m && styles.secimButonAktif, pasif]}
+                    onPress={() => {
+                      setMod(m);
+                      setSeciliNoktaIndex(0);
+                      setOrnekSayaci(0);
+                      setBayatSayaci(0);
+                      setSonMesaj(null);
+                      ornekRef.current = 0;
+                    }}
+                  >
+                    <Text style={[styles.secimYazi, mod === m && styles.secimYaziAktif]}>{m}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </View>
+
+            {/* 2. NOKTA SEÃ‡Ä°MÄ° */}
+            {mod !== 'YURUME' && (
+              <View style={styles.kart}>
+                <Text style={styles.etiket}>2. Nokta SeÃ§imi ({aktifNoktaListesi.length} Nokta)</Text>
+                <View style={styles.noktaKontrol}>
+                  <TouchableOpacity
+                    disabled={kayitAktif}
+                    style={[styles.okButon, pasif]}
+                    onPress={() => setSeciliNoktaIndex((i) => Math.max(0, i - 1))}
+                  >
+                    <Text style={styles.okYazi}>â—€ Ã–nceki</Text>
+                  </TouchableOpacity>
+                  <Text style={styles.aktifNoktaYazi}>{aktifNoktaAdi}</Text>
+                  <TouchableOpacity
+                    disabled={kayitAktif}
+                    style={[styles.okButon, pasif]}
+                    onPress={() => setSeciliNoktaIndex((i) => Math.min(aktifNoktaListesi.length - 1, i + 1))}
+                  >
+                    <Text style={styles.okYazi}>Sonraki â–¶</Text>
+                  </TouchableOpacity>
+                </View>
+
+                {mod === 'REFERANS' && (
+                  <>
+                    <Text style={[styles.etiket, { marginTop: 12 }]}>Ã–lÃ§Ã¼m YÃ¶nÃ¼ (4 YÃ¶n Ã— {ORNEK_HEDEFI} Ã–rnek)</Text>
+                    <View style={styles.satir}>
+                      {YONLER.map((y) => (
+                        <TouchableOpacity
+                          key={y}
+                          disabled={kayitAktif}
+                          style={[styles.secimButon, yon === y && styles.secimButonAktif, pasif]}
+                          onPress={() => setYon(y)}
+                        >
+                          <Text style={[styles.secimYazi, yon === y && styles.secimYaziAktif]}>{y}</Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  </>
+                )}
+
+                {!kayitAktif && mevcutSatirSayisi > 0 && (
+                  <Text style={mevcutSatirSayisi >= ORNEK_HEDEFI ? styles.basariYazi : styles.altBilgi}>
+                    {mevcutSatirSayisi >= ORNEK_HEDEFI
+                      ? `âœ“ Bu Ã¶lÃ§Ã¼m tamam (${mevcutSatirSayisi} Ã¶rnek)`
+                      : `KÄ±smi kayÄ±t var: ${mevcutSatirSayisi} / ${ORNEK_HEDEFI} Ã¶rnek`}
+                  </Text>
+                )}
+              </View>
+            )}
+
+            {/* OTURUM SEÃ‡Ä°MÄ° (tÃ¼m modlar iÃ§in) */}
+            <View style={styles.kart}>
+              <Text style={styles.etiket}>Oturum NumarasÄ±</Text>
+              <View style={styles.satir}>
+                {[1, 2, 3].map((o) => (
+                  <TouchableOpacity
+                    key={o}
+                    disabled={kayitAktif}
+                    style={[styles.secimButon, oturum === o && styles.secimButonAktif, pasif]}
+                    onPress={() => setOturum(o)}
+                  >
+                    <Text style={[styles.secimYazi, oturum === o && styles.secimYaziAktif]}>Oturum {o}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </View>
+
+            {/* 3. KAYIT VE SAYAÃ‡ */}
+            <View style={styles.kart}>
+              <Text style={styles.sayacYazi}>
+                {mod === 'YURUME' ? `SÃ¼re / Ã–rnek: ${ornekSayaci} sn` : `Ã–rnek SayacÄ±: ${ornekSayaci} / ${ORNEK_HEDEFI}`}
+              </Text>
+
+              {mod !== 'YURUME' && (
+                <View style={styles.ilerlemeCubugu}>
+                  <View style={[styles.ilerlemeDolgu, { width: `${Math.min(100, (ornekSayaci / ORNEK_HEDEFI) * 100)}%` }]} />
+                </View>
+              )}
+
+              <TouchableOpacity
+                style={[styles.anaButon, kayitAktif ? styles.durdurButon : styles.baslatButon]}
+                onPress={kaydiBaslatDurdur}
+              >
+                <Text style={styles.anaButonYazi}>{kayitAktif ? 'â¹ KaydÄ± Durdur' : 'â–¶ Ã–lÃ§Ã¼mÃ¼ BaÅŸlat'}</Text>
+              </TouchableOpacity>
+
+              {mod === 'YURUME' && kayitAktif && (
+                <TouchableOpacity style={styles.waypointButon} onPress={waypointIsaretle}>
+                  <Text style={styles.anaButonYazi}>
+                    ğŸ“ Ara Noktaya BastÄ±m (WP_{String(waypointSayaci).padStart(2, '0')} -{' '}
+                    {(waypointSayaci - 1) * WAYPOINT_ARALIK_M}m)
+                  </Text>
+                </TouchableOpacity>
+              )}
+
+              {bayatSayaci > 0 && (
+                <Text style={[styles.altBilgi, { color: RENK.kirmizi }]}>
+                  âš ï¸ {bayatSayaci} Ã¶rnekte beacon sinyali yoktu (CSV'de bayat=1)
+                </Text>
+              )}
+              {sonMesaj && !kayitAktif && <Text style={styles.basariYazi}>{sonMesaj}</Text>}
+              {mod !== 'YURUME' && (
+                <Text style={styles.altBilgi}>
+                  Oturum {oturum} ilerlemesi: {tamamlananOlcum} / {toplamOlcum} Ã¶lÃ§Ã¼m tamamlandÄ±
+                </Text>
+              )}
+            </View>
+
+            {/* CANLI FÄ°LTRE TEST KARTI */}
+            <CanliFiltreKarti
+              beaconAdi="B3 (Minor 3)"
+              ham={b3FiltreSonucu.ham}
+              ma={b3FiltreSonucu.ma}
+              kalman={b3FiltreSonucu.kalman}
+            />
+
+            {/* 4. CANLI BEACON RSSI */}
+            <View style={styles.kart}>
+              <Text style={styles.etiket}>
+                CanlÄ± Beacon Sinyalleri ({gorunenBeaconSayisi} / {BEACON_SAYISI} gÃ¶rÃ¼nÃ¼r)
+              </Text>
+              {iosMu && iosTaramaAktif && gorunenBeaconSayisi < MIN_GORUNEN_BEACON && (
+                <Text style={styles.uyariYazi}>
+                  âš ï¸ YalnÄ±zca {gorunenBeaconSayisi} beacon gÃ¶rÃ¼nÃ¼yor. DÃ¼ÅŸÃ¼k kaliteli Ã¶lÃ§Ã¼m olabilir.
+                </Text>
+              )}
+              <View style={styles.beaconGrid}>
+                {Array.from({ length: BEACON_SAYISI }, (_, k) => k + 1).map((i) => {
+                  const r = anlikRssi[`B${i}`];
+                  const yok = r === undefined || r <= MIN_RSSI;
+                  return (
+                    <View key={i} style={[styles.beaconKutu, i === 3 && styles.beaconKutuVurgulu]}>
+                      <Text style={styles.beaconAd}>B{i}</Text>
+                      <Text style={[styles.beaconDeger, { color: yok ? RENK.metinSoluk : rssiRenk(r) }]}>
+                        {yok ? '--' : `${r} dBm`}
+                      </Text>
+                      <View style={styles.sinyalCubuk}>
+                        <View style={[styles.sinyalDolgu, { width: `${rssiYuzde(r)}%`, backgroundColor: rssiRenk(r) }]} />
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            </View>
+
+            {/* 5. DIÅA AKTARMA */}
+            <View style={styles.kart}>
+              <Text style={styles.etiket}>Toplam Kaydedilen SatÄ±r: {kayitlar.length}</Text>
+              <TouchableOpacity disabled={kayitAktif} style={[styles.exportButon, pasif]} onPress={csvDisaAktar}>
+                <Text style={styles.anaButonYazi}>ğŸ“¥ Verileri CSV Olarak Ä°ndir / PaylaÅŸ</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={kayitAktif}
+                style={[styles.exportButon, styles.silButon, pasif]}
+                onPress={verileriTemizle}
+              >
+                <Text style={styles.anaButonYazi}>ğŸ—‘ TÃ¼m Verileri Temizle</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+      </ScrollView>
+    </View>
+  );
+}
+
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <Uygulama />
+    </SafeAreaProvider>
+  );
+}
+
+========================================
+DOSYA: deneme.ts
+========================================
+
+interface Olcum {
+    beaconId: string;
+    rssi: number;
+}
+
+const olcumler: Olcum[] = [
+    { beaconId: "B1", rssi: -62 },
+    { beaconId: "B2", rssi: -84 },
+    { beaconId: "B3", rssi: -71 }
+];
+
+
+const gucluBeaconlar: string[] = [];
+
+for (const olcum of olcumler)   {
+    if (olcum.rssi > -75) {
+        gucluBeaconlar.push(olcum.beaconId);
+    }
+}
+
+
+========================================
+DOSYA: eas.json
+========================================
+
+{
+  "cli": {
+    "version": ">= 13.0.0",
+    "appVersionSource": "local"
+  },
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal",
+      "ios": {
+        "simulator": false
+      }
+    },
+    "production": {}
+  },
+  "submit": {
+    "production": {}
+  }
+}
+
+========================================
+DOSYA: index.ts
+========================================
+
+import { registerRootComponent } from 'expo';
+import App from './App';
+
+registerRootComponent(App);
+
+========================================
+DOSYA: package.json
+========================================
+
+{
+  "name": "aeroguide-olcum",
+  "version": "1.0.0",
+  "main": "index.ts",
+  "dependencies": {
+    "expo": "~58.0.26",
+    "expo-dev-client": "~58.0.22",
+    "expo-file-system": "~58.0.13",
+    "expo-keep-awake": "~58.0.4",
+    "expo-sharing": "~58.0.23",
+    "expo-status-bar": "~58.0.5",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-safe-area-context": "~5.11.1",
+    "react-native-web": "^0.21.4"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.0",
+    "typescript": "~6.0.3"
+  },
+  "scripts": {
+    "start": "expo start",
+    "android": "expo start --android",
+    "ios": "expo start --ios",
+    "web": "expo start --web"
+  },
+  "private": true
+}
+
+
+========================================
+DOSYA: tsconfig.json
+========================================
+
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true
+  }
+}
+
