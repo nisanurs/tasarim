@@ -7,11 +7,11 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
-          node-version: 20
+          node-version: 22
       - name: Install dependencies
         run: npm install
       - name: Generate iOS native project
@@ -22,8 +22,10 @@ jobs:
       - name: Build unsigned archive
         working-directory: ios
         run: |
-          xcodebuild -workspace aeroguideolcum.xcworkspace \
-            -scheme aeroguideolcum \
+          WORKSPACE=$(ls -d *.xcworkspace | head -n 1)
+          SCHEME="${WORKSPACE%.xcworkspace}"
+          xcodebuild -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
             -configuration Release \
             -sdk iphoneos \
             -archivePath build/AeroGuide.xcarchive \
@@ -38,7 +40,7 @@ jobs:
           cp -r AeroGuide.xcarchive/Products/Applications/*.app Payload/
           zip -r AeroGuide.ipa Payload
       - name: Upload IPA Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: AeroGuide-Unsigned-IPA
           path: ios/build/AeroGuide.ipa
