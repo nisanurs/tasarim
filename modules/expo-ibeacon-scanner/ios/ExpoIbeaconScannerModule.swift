@@ -9,7 +9,7 @@ public class ExpoIbeaconScannerModule: Module {
   private var delegateYardimcisi: BeaconDelegate?
   private var istenenConstraint: CLBeaconIdentityConstraint?
   private var aktifConstraint: CLBeaconIdentityConstraint?
-  private var taramaIstendi = false
+  fileprivate var taramaIstendi = false
   private var onPlanGozlemcisi: NSObjectProtocol?
   private var bluetoothDurumu = "bilinmiyor"
 
