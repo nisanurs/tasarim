@@ -15,6 +15,7 @@ import {
   ORNEK_RADYO_HARITASI,
 } from '../data/koridorHaritasi';
 import { RENK, styles as ortak } from '../styles/Appstil';
+import { DurumRozeti, RozetTonu } from './DurumRozeti';
 
 interface Props {
   canliRssiMap: Record<string, number>;
@@ -53,6 +54,9 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({ canliRssiMap, aktif = t
   const [tahminiKonum, setTahminiKonum] = useState<{ x: number; y: number }>({ x: SIM_X_M, y: 0 });
   const [aktifDugumId, setAktifDugumId] = useState<string>('D1');
   const [sinyalYok, setSinyalYok] = useState<boolean>(false);
+
+  // Yalnızca arayüz: teknik ayrıntılar bölümü açık mı
+  const [ayrintiAcik, setAyrintiAcik] = useState<boolean>(false);
 
   // 8 beacon için bağımsız 1B Kalman filtreleri (Q=0.1, R=4)
   const kalmanFiltreleriRef = useRef<KalmanFiltresi1B[]>(
@@ -219,58 +223,81 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({ canliRssiMap, aktif = t
     return segmentler;
   }, [rotaYolu]);
 
+  // ---- Yalnızca görünüm için türetilen değerler ----
+  const hedefDugumu = DUGUM_SOZLUGU[hedefId];
+  const sureSn = rotaVar ? Math.round(kalanMesafe / YURUME_HIZI_MS) : 0;
+  const durumRozeti: { metin: string; ton: RozetTonu } = sinyalYok
+    ? { metin: 'Sinyal Aranıyor', ton: 'uyari' }
+    : ulasildi
+      ? { metin: 'Hedefe Ulaşıldı', ton: 'basarili' }
+      : { metin: 'Konum Belirlendi', ton: 'basarili' };
+
   return (
     <View>
-      {/* HEDEF KAPI SEÇİMİ */}
+      {/* ANA YÖNLENDİRME KARTI */}
+      <View style={[stil.yonKart, ulasildi && stil.yonKartUlasti]}>
+        <DurumRozeti metin={durumRozeti.metin} ton={durumRozeti.ton} />
+        <View style={stil.yonGovde}>
+          <Text style={stil.yonIkon}>{yonTalimati.ikon}</Text>
+          <View style={{ flex: 1 }}>
+            <Text style={stil.yonBaslik}>{yonTalimati.baslik}</Text>
+            {yonTalimati.detay !== '' && <Text style={stil.yonDetay}>{yonTalimati.detay}</Text>}
+          </View>
+        </View>
+      </View>
+
+      {sinyalYok && (
+        <View style={stil.uyariKart}>
+          <Text style={stil.uyariMetin}>Beacon sinyali algılanamıyor, son konum korunuyor.</Text>
+        </View>
+      )}
+
+      {/* HEDEF SEÇİMİ */}
       <View style={ortak.kart}>
-        <Text style={ortak.etiket}>Hedef Kapı / Nokta Seçin</Text>
-        <View style={stil.kapiSatir}>
+        <Text style={ortak.kartBaslik}>Nereye gitmek istiyorsunuz?</Text>
+        <View style={[ortak.satir, { marginTop: 12 }]}>
           {HEDEF_KAPILAR.map((k) => {
             const secili = k.id === hedefId;
             return (
               <TouchableOpacity
                 key={k.id}
-                style={[stil.kapiButon, secili && stil.kapiButonAktif]}
+                style={[ortak.secimButon, secili && ortak.secimButonAktif]}
                 onPress={() => {
                   setHedefId(k.id);
                   setOtomatikYuru(false);
                 }}
               >
-                <Text style={[stil.kapiYazi, secili && stil.kapiYaziAktif]}>{k.ad}</Text>
+                <Text style={[ortak.secimYazi, secili && ortak.secimYaziAktif]}>{k.ad}</Text>
               </TouchableOpacity>
             );
           })}
         </View>
       </View>
 
-      {/* YÖNLENDİRME TALİMAT KARTI */}
-      <View style={[stil.yonKart, ulasildi && stil.yonKartUlasti]}>
-        <Text style={stil.yonIkon}>{yonTalimati.ikon}</Text>
-        <View style={{ flex: 1 }}>
-          <Text style={stil.yonBaslik}>{yonTalimati.baslik}</Text>
-          <Text style={stil.yonDetay}>{yonTalimati.detay}</Text>
-          <Text style={stil.rotaZincir}>
-            Rota: {rotaVar ? rotaYolu.join(' → ') : 'Hesaplanamadı'}
+      {/* ÖZET KUTULARI */}
+      <View style={stil.statSatir}>
+        <View style={stil.statKutu}>
+          <Text style={stil.statDeger}>{rotaVar ? `${kalanMesafe.toFixed(0)} m` : '--'}</Text>
+          <Text style={stil.statEtiket}>Kalan mesafe</Text>
+        </View>
+        <View style={stil.statKutu}>
+          <Text style={stil.statDeger}>{rotaVar ? `~${sureSn} sn` : '--'}</Text>
+          <Text style={stil.statEtiket}>Tahmini süre</Text>
+        </View>
+        <View style={stil.statKutu}>
+          <Text style={stil.statDeger} numberOfLines={1}>
+            {hedefDugumu ? kisaAd(hedefDugumu) : '--'}
           </Text>
+          <Text style={stil.statEtiket}>Hedef</Text>
         </View>
       </View>
 
-      {sinyalYok && (
-        <View style={stil.uyariKart}>
-          <Text style={stil.uyariMetin}>⚠️ Beacon sinyali algılanamıyor, son konum korunuyor.</Text>
-        </View>
-      )}
-
-      {/* 2D ÖLÇEKLİ KORİDOR HARİTASI */}
+      {/* KORİDOR HARİTASI */}
       <View style={ortak.kart}>
-        <View style={stil.haritaBaslikSatir}>
-          <Text style={stil.haritaBaslik}>
-            Canlı Koridor Haritası ({KORIDOR_GENISLIK} m × {KORIDOR_UZUNLUK} m)
-          </Text>
-          <Text style={stil.koordinatBadge}>
-            X:{tahminiKonum.x.toFixed(1)} Y:{tahminiKonum.y.toFixed(1)}
-          </Text>
-        </View>
+        <Text style={ortak.kartBaslik}>Koridor haritası</Text>
+        <Text style={[ortak.kartAciklama, { marginTop: 4 }]}>
+          {KORIDOR_GENISLIK} m × {KORIDOR_UZUNLUK} m, alt kısım koridorun başlangıcıdır.
+        </Text>
 
         <View style={stil.haritaMerkez}>
           <View style={stil.koridorKutu}>
@@ -302,7 +329,7 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({ canliRssiMap, aktif = t
                   key={`kapi_${k.id}`}
                   style={[stil.kapiIsaret, secili && stil.kapiIsaretSecili, { left: xSol(k.x) - 18, bottom: yAlt(k.y) - 9 }]}
                 >
-                  <Text style={stil.kapiIsaretYazi}>{kisaAd(k)}</Text>
+                  <Text style={[stil.kapiIsaretYazi, secili && stil.kapiIsaretYaziSecili]}>{kisaAd(k)}</Text>
                 </View>
               );
             })}
@@ -314,17 +341,50 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({ canliRssiMap, aktif = t
         </View>
 
         <View style={stil.legendSatir}>
-          <Text style={stil.legendYazi}>🔵 Sen</Text>
-          <Text style={stil.legendYazi}>🟠 Aktif Rota</Text>
-          <Text style={stil.legendYazi}>🟣 Beacon</Text>
-          <Text style={stil.legendYazi}>🟢 Hedef Kapı</Text>
+          <View style={stil.legendOge}>
+            <View style={[stil.legendNokta, { backgroundColor: RENK.mavi }]} />
+            <Text style={stil.legendYazi}>Siz</Text>
+          </View>
+          <View style={stil.legendOge}>
+            <View style={[stil.legendNokta, { backgroundColor: RENK.ana }]} />
+            <Text style={stil.legendYazi}>Rota</Text>
+          </View>
+          <View style={stil.legendOge}>
+            <View style={[stil.legendNokta, { backgroundColor: RENK.morAcik }]} />
+            <Text style={stil.legendYazi}>Beacon</Text>
+          </View>
+          <View style={stil.legendOge}>
+            <View style={[stil.legendNokta, { backgroundColor: RENK.yesil }]} />
+            <Text style={stil.legendYazi}>Hedef</Text>
+          </View>
         </View>
+      </View>
+
+      {/* TEKNİK AYRINTILAR (katlanır) */}
+      <View style={ortak.kart}>
+        <TouchableOpacity style={ortak.gelismisTetik} onPress={() => setAyrintiAcik((a) => !a)}>
+          <Text style={ortak.gelismisYazi}>Teknik ayrıntılar</Text>
+          <Text style={ortak.gelismisYazi}>{ayrintiAcik ? '▲' : '▼'}</Text>
+        </TouchableOpacity>
+        {ayrintiAcik && (
+          <View style={{ marginTop: 8 }}>
+            <Text style={ortak.etiket}>Tahmini konum</Text>
+            <Text style={stil.ayrintiYazi}>
+              X: {tahminiKonum.x.toFixed(1)} m · Y: {tahminiKonum.y.toFixed(1)} m · Düğüm: {aktifDugumId}
+            </Text>
+            <Text style={[ortak.etiket, { marginTop: 12 }]}>Rota</Text>
+            <Text style={stil.ayrintiYazi}>{rotaVar ? rotaYolu.join(' → ') : 'Hesaplanamadı'}</Text>
+          </View>
+        )}
       </View>
 
       {/* WEB / SİMÜLASYON YÜRÜME KONTROLLERİ */}
       {!iosMu && (
         <View style={ortak.kart}>
-          <Text style={ortak.etiket}>Simülasyon Kontrolleri (Y: {simuleY.toFixed(1)} m)</Text>
+          <Text style={ortak.kartBaslik}>Test modu (simülasyon)</Text>
+          <Text style={[ortak.kartAciklama, { marginTop: 4, marginBottom: 12 }]}>
+            Gerçek beacon olmadan yürüyüşü deneyin. Şu anki konum: {simuleY.toFixed(1)} m
+          </Text>
           <View style={stil.simSatir}>
             <TouchableOpacity
               style={stil.simButon}
@@ -350,7 +410,7 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({ canliRssiMap, aktif = t
             style={[stil.otoButon, otomatikYuru && stil.otoButonAktif]}
             onPress={() => setOtomatikYuru((v) => !v)}
           >
-            <Text style={stil.otoButonYazi}>
+            <Text style={otomatikYuru ? stil.otoButonYaziAcik : stil.otoButonYazi}>
               {otomatikYuru ? '⏹ Yürüyüşü Durdur' : '▶ Seçili Kapıya Otomatik Yürü'}
             </Text>
           </TouchableOpacity>
@@ -370,71 +430,53 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({ canliRssiMap, aktif = t
   );
 };
 
-// Ortak kart/etiket stilleri Appstil.ts'ten gelir; burada yalnızca bu ekrana özel stiller var
+// Ortak kart/etiket/buton stilleri Appstil.ts'ten gelir; burada yalnızca bu ekrana özel stiller var
 const stil = StyleSheet.create({
-  kapiSatir: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  kapiButon: {
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    borderRadius: 8,
-    backgroundColor: '#f1f5f9',
+  yonKart: {
+    backgroundColor: RENK.mor,
+    borderRadius: 18,
+    padding: 16,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: '#8a2a6a',
+  },
+  yonKartUlasti: { backgroundColor: '#14532d', borderColor: '#166534' },
+  yonGovde: { flexDirection: 'row', alignItems: 'center', gap: 14, marginTop: 12 },
+  yonIkon: { fontSize: 38 },
+  yonBaslik: { fontSize: 18, fontWeight: '800', color: '#ffffff' },
+  yonDetay: { fontSize: 13, color: 'rgba(255,255,255,0.85)', marginTop: 3 },
+  uyariKart: {
+    backgroundColor: RENK.kirmiziZemin,
+    padding: 12,
+    borderRadius: 12,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(248,113,113,0.4)',
+  },
+  uyariMetin: { color: RENK.kirmizi, fontSize: 13, fontWeight: '600', textAlign: 'center' },
+
+  statSatir: { flexDirection: 'row', gap: 8, marginBottom: 14 },
+  statKutu: {
+    flex: 1,
+    backgroundColor: RENK.kart,
     borderWidth: 1,
     borderColor: RENK.cizgi,
-  },
-  kapiButonAktif: { backgroundColor: RENK.ana, borderColor: RENK.ana },
-  kapiYazi: { fontSize: 12, fontWeight: '600', color: RENK.metin },
-  kapiYaziAktif: { color: '#fff' },
-  yonKart: {
-    flexDirection: 'row',
+    borderRadius: 14,
+    paddingVertical: 12,
+    paddingHorizontal: 6,
     alignItems: 'center',
-    gap: 12,
-    backgroundColor: '#eff6ff',
-    borderRadius: 12,
-    padding: 14,
-    marginBottom: 14,
-    borderWidth: 1.5,
-    borderColor: '#3b82f6',
   },
-  yonKartUlasti: { backgroundColor: '#f0fdf4', borderColor: RENK.yesil },
-  yonIkon: { fontSize: 28 },
-  yonBaslik: { fontSize: 15, fontWeight: '800', color: '#1e3a8a' },
-  yonDetay: { fontSize: 12, color: '#334155', marginTop: 2 },
-  rotaZincir: { fontSize: 11, color: '#64748b', marginTop: 4, fontWeight: '600' },
-  uyariKart: {
-    backgroundColor: '#fef2f2',
-    padding: 10,
-    borderRadius: 8,
-    marginBottom: 14,
-    borderWidth: 1,
-    borderColor: '#ef4444',
-  },
-  uyariMetin: { color: '#b91c1c', fontSize: 12, fontWeight: '600', textAlign: 'center' },
-  haritaBaslikSatir: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 8,
-  },
-  haritaBaslik: { flexShrink: 1, fontSize: 13, fontWeight: '700', color: RENK.metin },
-  koordinatBadge: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#2563eb',
-    backgroundColor: '#eff6ff',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-    overflow: 'hidden',
-  },
-  haritaMerkez: { alignItems: 'center', paddingVertical: 6 },
+  statDeger: { fontSize: 17, fontWeight: '800', color: RENK.metin },
+  statEtiket: { fontSize: 11, fontWeight: '700', color: RENK.metinSoluk, marginTop: 3, textTransform: 'uppercase' },
+
+  haritaMerkez: { alignItems: 'center', paddingVertical: 10 },
   koridorKutu: {
     width: HARITA_GENISLIK_PX,
     height: HARITA_YUKSEKLIK_PX,
-    backgroundColor: '#f8fafc',
+    backgroundColor: RENK.zeminAcik,
     borderWidth: 2,
-    borderColor: '#94a3b8',
-    borderRadius: 8,
+    borderColor: '#334a7a',
+    borderRadius: 10,
     position: 'relative',
   },
   merkezCizgi: {
@@ -443,16 +485,16 @@ const stil = StyleSheet.create({
     top: 0,
     bottom: 0,
     width: 2,
-    backgroundColor: '#e2e8f0',
+    backgroundColor: '#1e2d4d',
   },
-  rotaCizgi: { position: 'absolute', backgroundColor: '#f59e0b', borderRadius: 4, zIndex: 2 },
-  rotaDurak: { position: 'absolute', width: 8, height: 8, borderRadius: 4, backgroundColor: '#d97706', zIndex: 3 },
+  rotaCizgi: { position: 'absolute', backgroundColor: RENK.ana, borderRadius: 4, zIndex: 2 },
+  rotaDurak: { position: 'absolute', width: 8, height: 8, borderRadius: 4, backgroundColor: RENK.anaAcik, zIndex: 3 },
   beaconNokta: {
     position: 'absolute',
     width: 14,
     height: 14,
     borderRadius: 3,
-    backgroundColor: '#7c3aed',
+    backgroundColor: RENK.morAcik,
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 4,
@@ -463,31 +505,46 @@ const stil = StyleSheet.create({
     paddingHorizontal: 5,
     paddingVertical: 2,
     borderRadius: 4,
-    backgroundColor: '#e2e8f0',
+    backgroundColor: '#1e2d4d',
     borderWidth: 1,
-    borderColor: '#94a3b8',
+    borderColor: '#334a7a',
     zIndex: 4,
   },
-  kapiIsaretSecili: { backgroundColor: '#22c55e', borderColor: '#15803d' },
-  kapiIsaretYazi: { fontSize: 8, fontWeight: '800', color: '#0f172a' },
+  kapiIsaretSecili: { backgroundColor: RENK.yesil, borderColor: '#15803d' },
+  kapiIsaretYazi: { fontSize: 8, fontWeight: '800', color: '#e2e8f0' },
+  kapiIsaretYaziSecili: { color: '#052e16' },
   kullaniciNokta: {
     position: 'absolute',
     width: 18,
     height: 18,
     borderRadius: 9,
-    backgroundColor: '#2563eb',
+    backgroundColor: RENK.mavi,
     borderWidth: 3,
     borderColor: '#fff',
     zIndex: 6,
   },
-  legendSatir: { flexDirection: 'row', justifyContent: 'space-around', marginTop: 10 },
-  legendYazi: { fontSize: 11, color: RENK.metinSoluk, fontWeight: '600' },
+  legendSatir: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 16, marginTop: 4 },
+  legendOge: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  legendNokta: { width: 10, height: 10, borderRadius: 5 },
+  legendYazi: { fontSize: 12, color: RENK.metinSoluk, fontWeight: '600' },
+
+  ayrintiYazi: { fontSize: 13, color: RENK.metin, lineHeight: 19 },
+
   simSatir: { flexDirection: 'row', gap: 8, marginBottom: 8 },
-  simButon: { flex: 1, backgroundColor: '#e2e8f0', padding: 10, borderRadius: 8, alignItems: 'center' },
-  simButonYazi: { fontWeight: '700', color: '#1e293b', fontSize: 13 },
-  otoButon: { backgroundColor: '#2563eb', padding: 11, borderRadius: 8, alignItems: 'center', marginBottom: 6 },
+  simButon: {
+    flex: 1,
+    backgroundColor: RENK.kartUst,
+    borderWidth: 1,
+    borderColor: RENK.cizgi,
+    padding: 12,
+    borderRadius: 12,
+    alignItems: 'center',
+  },
+  simButonYazi: { fontWeight: '700', color: RENK.metin, fontSize: 13 },
+  otoButon: { backgroundColor: RENK.ana, padding: 13, borderRadius: 12, alignItems: 'center', marginBottom: 6 },
   otoButonAktif: { backgroundColor: '#dc2626' },
-  otoButonYazi: { color: '#fff', fontWeight: '700', fontSize: 13 },
-  sifirlaButon: { padding: 8, alignItems: 'center' },
-  sifirlaYazi: { color: '#64748b', fontSize: 12, fontWeight: '600' },
+  otoButonYazi: { color: '#032b27', fontWeight: '800', fontSize: 13 },
+  otoButonYaziAcik: { color: '#ffffff', fontWeight: '800', fontSize: 13 },
+  sifirlaButon: { padding: 10, alignItems: 'center' },
+  sifirlaYazi: { color: RENK.metinSoluk, fontSize: 12, fontWeight: '600' },
 });

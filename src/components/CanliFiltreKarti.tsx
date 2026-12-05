@@ -16,10 +16,13 @@ const goster = (deger: number) => (deger <= MIN_RSSI ? '--' : `${deger} dBm`);
 export function CanliFiltreKarti({ beaconAdi, ham, ma, kalman }: CanliFiltreKartiProps) {
     return (
         <View style={styles.kart}>
-            <Text style={styles.etiket}>{beaconAdi} Canlı Filtre Karşılaştırması</Text>
-            <View style={styles.satir}>
+            <Text style={styles.kartBaslik}>{beaconAdi} filtre karşılaştırması</Text>
+            <Text style={styles.kartAciklama}>
+                Aynı sinyalin ham değeri, hareketli ortalaması ve Kalman çıktısı. Filtreli değerler daha az dalgalanır.
+            </Text>
+            <View style={[styles.satir, { marginTop: 12 }]}>
                 <View style={[styles.beaconKutu, styles.filtreKutu]}>
-                    <Text style={styles.beaconAd}>Ham RSSI</Text>
+                    <Text style={styles.beaconAd}>Ham</Text>
                     <Text style={styles.beaconDeger}>{goster(ham)}</Text>
                 </View>
                 <View style={[styles.beaconKutu, styles.filtreKutu]}>
@@ -27,7 +30,7 @@ export function CanliFiltreKarti({ beaconAdi, ham, ma, kalman }: CanliFiltreKart
                     <Text style={[styles.beaconDeger, styles.maDeger]}>{goster(ma)}</Text>
                 </View>
                 <View style={[styles.beaconKutu, styles.filtreKutu]}>
-                    <Text style={styles.beaconAd}>Kalman (1B)</Text>
+                    <Text style={styles.beaconAd}>Kalman</Text>
                     <Text style={[styles.beaconDeger, styles.kalmanDeger]}>{goster(kalman)}</Text>
                 </View>
             </View>

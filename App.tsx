@@ -8,6 +8,7 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { useBeaconTarama } from './src/hooks/useBeaconTarama';
 import { CanliFiltreKarti } from './src/components/CanliFiltreKarti';
 import { CanliNavigasyonEkrani } from './src/components/CanliNavigasyonEkrani';
+import { DurumRozeti, RozetTonu } from './src/components/DurumRozeti';
 import { referansKoordinati, simuleRssiVektoru, MIN_RSSI } from './src/data/koridorHaritasi';
 import {
   KayitSatiri,
@@ -46,9 +47,25 @@ const TEST_NOKTALARI = Array.from({ length: 24 }, (_, i) => `TP_${String(i + 1).
 const DOGRULAMA_NOKTALARI = Array.from({ length: 10 }, (_, i) => `VP_${String(i + 1).padStart(2, '0')}`);
 const YONLER = ['0°', '90°', '180°', '270°'];
 
+// Yalnızca görünüm: mod adlarının kullanıcıya gösterilen karşılıkları (iç değerler değişmez)
+const MOD_ETIKETLERI: Record<OlcumModu, string> = {
+  REFERANS: 'Referans',
+  TEST: 'Test',
+  DOGRULAMA: 'Doğrulama',
+  YURUME: 'Yürüme',
+};
+const MOD_ACIKLAMALARI: Record<OlcumModu, string> = {
+  REFERANS: 'Sabit referans noktalarında her yönde ölçüm alır. Konum haritasının (parmak izi) ham verisidir.',
+  TEST: 'Test noktalarında ölçüm alır. Konumlandırma doğruluğunu sınamak için kullanılır.',
+  DOGRULAMA: 'Doğrulama noktalarında ölçüm alır. Sonuçları bağımsız olarak kontrol etmek içindir.',
+  YURUME: '60 mlik parkuru yürürken ölçüm alır; her 6 m de ara noktayı işaretlersiniz.',
+};
+
 // RSSI (-100..-45) -> %0..%100 çubuk doluluğu ve renk
 const rssiYuzde = (r?: number) => (r === undefined || r <= MIN_RSSI ? 0 : Math.max(0, Math.min(100, ((r + 100) / 55) * 100)));
 const rssiRenk = (r?: number) => (r === undefined || r <= MIN_RSSI ? RENK.cizgi : r > -65 ? RENK.yesil : r > -80 ? RENK.turuncu : RENK.kirmizi);
+// Yalnızca görünüm: ham dBm yerine anlaşılır sinyal kalitesi
+const rssiKalite = (r?: number) => (r === undefined || r <= MIN_RSSI ? 'Yok' : r > -65 ? 'Güçlü' : r > -80 ? 'Orta' : 'Zayıf');
 
 function Uygulama() {
   const insets = useSafeAreaInsets();
@@ -66,6 +83,9 @@ function Uygulama() {
   const [sonMesaj, setSonMesaj] = useState<string | null>(null);
   const [kayitlar, setKayitlar] = useState<KayitSatiri[]>([]);
   const [waypointSayaci, setWaypointSayaci] = useState<number>(1);
+
+  // Yalnızca arayüz: gelişmiş (filtre karşılaştırma) bölümü açık mı
+  const [gelismisAcik, setGelismisAcik] = useState<boolean>(false);
 
   // Kalıcı depolama durumu
   const [verilerYuklendi, setVerilerYuklendi] = useState<boolean>(false);
@@ -427,8 +447,32 @@ function Uygulama() {
   ];
   const iosTaramaAktif = iosMu && tarayiciDurumu?.taramaAktif === true;
   const rozetRenk = iosMu ? (iosTaramaAktif ? '#22c55e' : RENK.kirmizi) : RENK.turuncu;
-  const rozetMetin = iosMu ? (iosTaramaAktif ? 'Canlı (iOS)' : 'Tarama Kapalı') : 'Simülasyon';
+  const rozetMetin = iosMu ? (iosTaramaAktif ? 'Tarama Aktif' : 'Tarama Kapalı') : 'Simülasyon';
   const gorunenBeaconSayisi = Object.values(anlikRssi).filter((r) => r > MIN_RSSI).length;
+
+  // ---- Yalnızca görünüm: "şimdi ne yapmalıyım" cümlesi ve sinyal rozeti ----
+  const yonlendirmeMetni =
+    aktifEkran === 'NAVIGASYON'
+      ? 'Gitmek istediğiniz noktayı seçin. Mavi nokta konumunuzu, turkuaz çizgi izlemeniz gereken rotayı gösterir.'
+      : !verilerYuklendi
+        ? 'Kayıtlı veriler yükleniyor, birkaç saniye bekleyin.'
+        : kayitAktif
+          ? mod === 'YURUME'
+            ? 'Parkuru yürüyün; her ara noktaya geldiğinizde "Ara Noktaya Bastım" düğmesine basın.'
+            : 'Ölçüm sürüyor. Telefonu sabit tutun ve hareket etmeyin.'
+          : mod === 'YURUME'
+            ? 'Parkurun başında durun ve "Ölçümü Başlat"a basın.'
+            : mod === 'REFERANS'
+              ? `${aktifNoktaAdi} noktasında durun, ${yon} yönüne dönün ve "Ölçümü Başlat"a basın.`
+              : `${aktifNoktaAdi} noktasında durun ve "Ölçümü Başlat"a basın.`;
+
+  const sinyalRozeti: { metin: string; ton: RozetTonu } = !iosMu
+    ? { metin: 'Simülasyon verisi', ton: 'bilgi' }
+    : !iosTaramaAktif
+      ? { metin: 'Tarama kapalı', ton: 'hata' }
+      : gorunenBeaconSayisi >= MIN_GORUNEN_BEACON
+        ? { metin: `Tarama aktif · ${gorunenBeaconSayisi}/${BEACON_SAYISI} beacon`, ton: 'basarili' }
+        : { metin: `Zayıf sinyal · ${gorunenBeaconSayisi}/${BEACON_SAYISI} beacon`, ton: 'uyari' };
 
   return (
     <View style={styles.container}>
@@ -439,7 +483,7 @@ function Uygulama() {
         <View style={styles.headerIc}>
           <View style={{ flex: 1 }}>
             <Text style={styles.baslik}>AeroGuide</Text>
-            <Text style={styles.altBaslik}>İç Mekan Navigasyon</Text>
+            <Text style={styles.altBaslik}>Kapalı Alan Navigasyonu</Text>
           </View>
           <View style={styles.rozet}>
             <View style={[styles.rozetNokta, { backgroundColor: rozetRenk }]} />
@@ -453,7 +497,6 @@ function Uygulama() {
         <View style={styles.durumBandi}>
           {durumMesajlari.map((m) => (
             <Text key={m.metin} style={[styles.uyariYazi, m.kritik && styles.uyariKritik]}>
-              {m.kritik ? '⛔ ' : '⚠️ '}
               {m.metin}
             </Text>
           ))}
@@ -479,6 +522,12 @@ function Uygulama() {
           </TouchableOpacity>
         </View>
 
+        {/* ŞİMDİ NE YAPMALIYIM */}
+        <View style={styles.yonlendirmeKutu}>
+          <Text style={styles.yonlendirmeIkon}>💡</Text>
+          <Text style={styles.yonlendirmeYazi}>{yonlendirmeMetni}</Text>
+        </View>
+
         {/* Navigasyon ekranı unmount edilmez, yalnızca gizlenir: konum ve filtre durumu kaybolmaz */}
         <View style={{ display: aktifEkran === 'NAVIGASYON' ? 'flex' : 'none' }}>
           <CanliNavigasyonEkrani canliRssiMap={anlikRssi} aktif={aktifEkran === 'NAVIGASYON'} />
@@ -486,9 +535,14 @@ function Uygulama() {
 
         {aktifEkran === 'VERI' && (
           <View style={styles.veriKolon}>
-            {/* 1. MOD SEÇİMİ */}
+            {/* 1. ÖLÇÜM TÜRÜ */}
             <View style={styles.kart}>
-              <Text style={styles.etiket}>1. Ölçüm Modu Seçin</Text>
+              <View style={styles.kartBaslikSatir}>
+                <View style={styles.adimRozet}>
+                  <Text style={styles.adimRozetYazi}>1</Text>
+                </View>
+                <Text style={styles.kartBaslik}>Ne ölçeceksiniz?</Text>
+              </View>
               <View style={styles.satir}>
                 {(['REFERANS', 'TEST', 'DOGRULAMA', 'YURUME'] as OlcumModu[]).map((m) => (
                   <TouchableOpacity
@@ -504,65 +558,78 @@ function Uygulama() {
                       ornekRef.current = 0;
                     }}
                   >
-                    <Text style={[styles.secimYazi, mod === m && styles.secimYaziAktif]}>{m}</Text>
+                    <Text style={[styles.secimYazi, mod === m && styles.secimYaziAktif]}>{MOD_ETIKETLERI[m]}</Text>
                   </TouchableOpacity>
                 ))}
               </View>
+              <Text style={styles.kartAciklama}>{MOD_ACIKLAMALARI[mod]}</Text>
             </View>
 
-            {/* 2. NOKTA SEÇİMİ */}
-            {mod !== 'YURUME' && (
-              <View style={styles.kart}>
-                <Text style={styles.etiket}>2. Nokta Seçimi ({aktifNoktaListesi.length} Nokta)</Text>
-                <View style={styles.noktaKontrol}>
-                  <TouchableOpacity
-                    disabled={kayitAktif}
-                    style={[styles.okButon, pasif]}
-                    onPress={() => setSeciliNoktaIndex((i) => Math.max(0, i - 1))}
-                  >
-                    <Text style={styles.okYazi}>◀ Önceki</Text>
-                  </TouchableOpacity>
-                  <Text style={styles.aktifNoktaYazi}>{aktifNoktaAdi}</Text>
-                  <TouchableOpacity
-                    disabled={kayitAktif}
-                    style={[styles.okButon, pasif]}
-                    onPress={() => setSeciliNoktaIndex((i) => Math.min(aktifNoktaListesi.length - 1, i + 1))}
-                  >
-                    <Text style={styles.okYazi}>Sonraki ▶</Text>
-                  </TouchableOpacity>
-                </View>
-
-                {mod === 'REFERANS' && (
-                  <>
-                    <Text style={[styles.etiket, { marginTop: 12 }]}>Ölçüm Yönü (4 Yön × {ORNEK_HEDEFI} Örnek)</Text>
-                    <View style={styles.satir}>
-                      {YONLER.map((y) => (
-                        <TouchableOpacity
-                          key={y}
-                          disabled={kayitAktif}
-                          style={[styles.secimButon, yon === y && styles.secimButonAktif, pasif]}
-                          onPress={() => setYon(y)}
-                        >
-                          <Text style={[styles.secimYazi, yon === y && styles.secimYaziAktif]}>{y}</Text>
-                        </TouchableOpacity>
-                      ))}
-                    </View>
-                  </>
-                )}
-
-                {!kayitAktif && mevcutSatirSayisi > 0 && (
-                  <Text style={mevcutSatirSayisi >= ORNEK_HEDEFI ? styles.basariYazi : styles.altBilgi}>
-                    {mevcutSatirSayisi >= ORNEK_HEDEFI
-                      ? `✓ Bu ölçüm tamam (${mevcutSatirSayisi} örnek)`
-                      : `Kısmi kayıt var: ${mevcutSatirSayisi} / ${ORNEK_HEDEFI} örnek`}
-                  </Text>
-                )}
-              </View>
-            )}
-
-            {/* OTURUM SEÇİMİ (tüm modlar için) */}
+            {/* 2. NOKTA, YÖN VE OTURUM */}
             <View style={styles.kart}>
-              <Text style={styles.etiket}>Oturum Numarası</Text>
+              <View style={styles.kartBaslikSatir}>
+                <View style={styles.adimRozet}>
+                  <Text style={styles.adimRozetYazi}>2</Text>
+                </View>
+                <Text style={styles.kartBaslik}>{mod === 'YURUME' ? 'Oturum' : 'Nokta ve oturum'}</Text>
+              </View>
+
+              {mod !== 'YURUME' && (
+                <>
+                  <View style={styles.noktaKontrol}>
+                    <TouchableOpacity
+                      disabled={kayitAktif}
+                      style={[styles.okButon, pasif]}
+                      onPress={() => setSeciliNoktaIndex((i) => Math.max(0, i - 1))}
+                    >
+                      <Text style={styles.okYazi}>◀ Önceki</Text>
+                    </TouchableOpacity>
+                    <View style={styles.aktifNoktaKutu}>
+                      <Text style={styles.aktifNoktaYazi}>{aktifNoktaAdi}</Text>
+                      <Text style={styles.aktifNoktaAlt}>
+                        Nokta {seciliNoktaIndex + 1} / {aktifNoktaListesi.length}
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      disabled={kayitAktif}
+                      style={[styles.okButon, pasif]}
+                      onPress={() => setSeciliNoktaIndex((i) => Math.min(aktifNoktaListesi.length - 1, i + 1))}
+                    >
+                      <Text style={styles.okYazi}>Sonraki ▶</Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {mod === 'REFERANS' && (
+                    <>
+                      <Text style={[styles.etiket, { marginTop: 14 }]}>Yön (her noktada 4 yön × {ORNEK_HEDEFI} örnek)</Text>
+                      <View style={styles.satir}>
+                        {YONLER.map((y) => (
+                          <TouchableOpacity
+                            key={y}
+                            disabled={kayitAktif}
+                            style={[styles.secimButon, yon === y && styles.secimButonAktif, pasif]}
+                            onPress={() => setYon(y)}
+                          >
+                            <Text style={[styles.secimYazi, yon === y && styles.secimYaziAktif]}>{y}</Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+                    </>
+                  )}
+
+                  {!kayitAktif && mevcutSatirSayisi > 0 && (
+                    <Text style={mevcutSatirSayisi >= ORNEK_HEDEFI ? styles.basariYazi : styles.altBilgi}>
+                      {mevcutSatirSayisi >= ORNEK_HEDEFI
+                        ? `✓ Bu ölçüm tamam (${mevcutSatirSayisi} örnek)`
+                        : `Kısmi kayıt var: ${mevcutSatirSayisi} / ${ORNEK_HEDEFI} örnek`}
+                    </Text>
+                  )}
+
+                  <View style={styles.ayirici} />
+                </>
+              )}
+
+              <Text style={styles.etiket}>Oturum</Text>
               <View style={styles.satir}>
                 {[1, 2, 3].map((o) => (
                   <TouchableOpacity
@@ -577,11 +644,50 @@ function Uygulama() {
               </View>
             </View>
 
-            {/* 3. KAYIT VE SAYAÇ */}
+            {/* SİNYAL DURUMU */}
             <View style={styles.kart}>
+              <Text style={styles.kartBaslik}>Beacon sinyali</Text>
+              <View style={{ marginTop: 10, marginBottom: 12 }}>
+                <DurumRozeti metin={sinyalRozeti.metin} ton={sinyalRozeti.ton} />
+              </View>
+              {iosMu && iosTaramaAktif && gorunenBeaconSayisi < MIN_GORUNEN_BEACON && (
+                <Text style={styles.uyariYazi}>
+                  Yalnızca {gorunenBeaconSayisi} beacon görünüyor. Ölçüm kalitesi düşük olabilir; biraz yürüyüp tekrar deneyin.
+                </Text>
+              )}
+              <View style={styles.beaconGrid}>
+                {Array.from({ length: BEACON_SAYISI }, (_, k) => k + 1).map((i) => {
+                  const r = anlikRssi[`B${i}`];
+                  const yok = r === undefined || r <= MIN_RSSI;
+                  return (
+                    <View key={i} style={[styles.beaconKutu, i === 3 && styles.beaconKutuVurgulu]}>
+                      <Text style={styles.beaconAd}>B{i}</Text>
+                      <Text style={[styles.beaconKalite, { color: yok ? RENK.metinSoluk : rssiRenk(r) }]}>
+                        {rssiKalite(r)}
+                      </Text>
+                      <Text style={styles.beaconDbm}>{yok ? '--' : `${r} dBm`}</Text>
+                      <View style={styles.sinyalCubuk}>
+                        <View style={[styles.sinyalDolgu, { width: `${rssiYuzde(r)}%`, backgroundColor: rssiRenk(r) }]} />
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            </View>
+
+            {/* 3. ÖLÇÜMÜ BAŞLAT */}
+            <View style={styles.kart}>
+              <View style={styles.kartBaslikSatir}>
+                <View style={styles.adimRozet}>
+                  <Text style={styles.adimRozetYazi}>3</Text>
+                </View>
+                <Text style={styles.kartBaslik}>Ölçümü başlat</Text>
+              </View>
+
               <Text style={styles.sayacYazi}>
-                {mod === 'YURUME' ? `Süre / Örnek: ${ornekSayaci} sn` : `Örnek Sayacı: ${ornekSayaci} / ${ORNEK_HEDEFI}`}
+                {mod === 'YURUME' ? `${ornekSayaci} sn` : `${ornekSayaci} / ${ORNEK_HEDEFI}`}
               </Text>
+              <Text style={styles.sayacAlt}>{mod === 'YURUME' ? 'geçen süre' : 'örnek toplandı'}</Text>
 
               {mod !== 'YURUME' && (
                 <View style={styles.ilerlemeCubugu}>
@@ -593,7 +699,9 @@ function Uygulama() {
                 style={[styles.anaButon, kayitAktif ? styles.durdurButon : styles.baslatButon]}
                 onPress={kaydiBaslatDurdur}
               >
-                <Text style={styles.anaButonYazi}>{kayitAktif ? '⏹ Kaydı Durdur' : '▶ Ölçümü Başlat'}</Text>
+                <Text style={kayitAktif ? styles.anaButonYazi : styles.koyuButonYazi}>
+                  {kayitAktif ? '⏹ Kaydı Durdur' : '▶ Ölçümü Başlat'}
+                </Text>
               </TouchableOpacity>
 
               {mod === 'YURUME' && kayitAktif && (
@@ -607,7 +715,7 @@ function Uygulama() {
 
               {bayatSayaci > 0 && (
                 <Text style={[styles.altBilgi, { color: RENK.kirmizi }]}>
-                  ⚠️ {bayatSayaci} örnekte beacon sinyali yoktu (CSV'de bayat=1)
+                  {bayatSayaci} örnekte beacon sinyali yoktu (CSV'de bayat=1)
                 </Text>
               )}
               {sonMesaj && !kayitAktif && <Text style={styles.basariYazi}>{sonMesaj}</Text>}
@@ -618,55 +726,37 @@ function Uygulama() {
               )}
             </View>
 
-            {/* CANLI FİLTRE TEST KARTI */}
-            <CanliFiltreKarti
-              beaconAdi="B3 (Minor 3)"
-              ham={b3FiltreSonucu.ham}
-              ma={b3FiltreSonucu.ma}
-              kalman={b3FiltreSonucu.kalman}
-            />
-
-            {/* 4. CANLI BEACON RSSI */}
+            {/* GELİŞMİŞ: FİLTRE KARŞILAŞTIRMA (katlanır) */}
             <View style={styles.kart}>
-              <Text style={styles.etiket}>
-                Canlı Beacon Sinyalleri ({gorunenBeaconSayisi} / {BEACON_SAYISI} görünür)
-              </Text>
-              {iosMu && iosTaramaAktif && gorunenBeaconSayisi < MIN_GORUNEN_BEACON && (
-                <Text style={styles.uyariYazi}>
-                  ⚠️ Yalnızca {gorunenBeaconSayisi} beacon görünüyor. Düşük kaliteli ölçüm olabilir.
-                </Text>
-              )}
-              <View style={styles.beaconGrid}>
-                {Array.from({ length: BEACON_SAYISI }, (_, k) => k + 1).map((i) => {
-                  const r = anlikRssi[`B${i}`];
-                  const yok = r === undefined || r <= MIN_RSSI;
-                  return (
-                    <View key={i} style={[styles.beaconKutu, i === 3 && styles.beaconKutuVurgulu]}>
-                      <Text style={styles.beaconAd}>B{i}</Text>
-                      <Text style={[styles.beaconDeger, { color: yok ? RENK.metinSoluk : rssiRenk(r) }]}>
-                        {yok ? '--' : `${r} dBm`}
-                      </Text>
-                      <View style={styles.sinyalCubuk}>
-                        <View style={[styles.sinyalDolgu, { width: `${rssiYuzde(r)}%`, backgroundColor: rssiRenk(r) }]} />
-                      </View>
-                    </View>
-                  );
-                })}
-              </View>
+              <TouchableOpacity style={styles.gelismisTetik} onPress={() => setGelismisAcik((a) => !a)}>
+                <Text style={styles.gelismisYazi}>Gelişmiş: filtre karşılaştırması</Text>
+                <Text style={styles.gelismisYazi}>{gelismisAcik ? '▲' : '▼'}</Text>
+              </TouchableOpacity>
             </View>
+            {gelismisAcik && (
+              <CanliFiltreKarti
+                beaconAdi="B3 (Minor 3)"
+                ham={b3FiltreSonucu.ham}
+                ma={b3FiltreSonucu.ma}
+                kalman={b3FiltreSonucu.kalman}
+              />
+            )}
 
-            {/* 5. DIŞA AKTARMA */}
+            {/* TOPLANAN VERİLER */}
             <View style={styles.kart}>
-              <Text style={styles.etiket}>Toplam Kaydedilen Satır: {kayitlar.length}</Text>
+              <Text style={styles.kartBaslik}>Toplanan veriler</Text>
+              <Text style={[styles.kartAciklama, { marginBottom: 12 }]}>
+                {kayitlar.length} satır kaydedildi. Veriler telefonda saklanır; CSV olarak paylaşabilirsiniz.
+              </Text>
               <TouchableOpacity disabled={kayitAktif} style={[styles.exportButon, pasif]} onPress={csvDisaAktar}>
-                <Text style={styles.anaButonYazi}>📥 Verileri CSV Olarak İndir / Paylaş</Text>
+                <Text style={styles.anaButonYazi}>📥 CSV Olarak İndir / Paylaş</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 disabled={kayitAktif}
-                style={[styles.exportButon, styles.silButon, pasif]}
+                style={[styles.anaButon, styles.silButon, pasif]}
                 onPress={verileriTemizle}
               >
-                <Text style={styles.anaButonYazi}>🗑 Tüm Verileri Temizle</Text>
+                <Text style={styles.silButonYazi}>🗑 Tüm Verileri Temizle</Text>
               </TouchableOpacity>
             </View>
           </View>
