@@ -1,15 +1,17 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Text, View, TouchableOpacity, Platform, StyleSheet } from 'react-native';
 import { KalmanFiltresi1B } from '../algoritmalar/filtreler';
-import { wknnKonumBul } from '../algoritmalar/konumlandirma';
+import { ReferansNoktasi, wknnKonumBul } from '../algoritmalar/konumlandirma';
 import { dijkstraRotaBul, GrafDugumu } from '../algoritmalar/rota';
 import {
   BEACON_KOORDINATLARI,
+  BEACON_SAYISI,
   KORIDOR_DUGUMLERI,
   KORIDOR_KENARLARI,
   HEDEF_KAPILAR,
   KORIDOR_GENISLIK,
   KORIDOR_UZUNLUK,
+  KORIDOR_ORTA_X,
   MIN_RSSI,
   simuleRssiVektoru,
   ORNEK_RADYO_HARITASI,
@@ -20,17 +22,18 @@ import { DurumRozeti, RozetTonu } from './DurumRozeti';
 interface Props {
   canliRssiMap: Record<string, number>;
   aktif?: boolean; // Ekran görünür değilken işlem yapılmaz (sekme gizlenir, unmount edilmez)
+  radyoHaritasi?: ReferansNoktasi[]; // Verilmezse teorik harita kullanılır
+  radyoHaritasiOlculen?: boolean; // true: harita saha ölçümlerinden üretildi (yalnızca rozet için)
 }
 
-const BEACON_SAYISI = 8;
 const HARITA_GENISLIK_PX = 160;
-const HARITA_YUKSEKLIK_PX = 460;
+// Kısa koridorlarda harita gereksiz uzamasın, uzun koridorlarda ekrana sığsın
+const HARITA_YUKSEKLIK_PX = Math.min(460, Math.max(260, Math.round(KORIDOR_UZUNLUK * 12)));
 const KONUM_YUMUSATMA = 0.5;
 const SNAP_HISTEREZ_M = 0.75;
 const YURUME_HIZI_MS = 1.2; // m/sn, kalan süre tahmini için
 const SIM_ADIM_M = 3;
 const SIM_TIK_MS = 500;
-const SIM_X_M = 3.0; // Simülasyonda kullanıcı koridor ortasında yürür
 
 const DUGUM_SOZLUGU: Record<string, GrafDugumu> = Object.fromEntries(
   KORIDOR_DUGUMLERI.map((d) => [d.id, d])
@@ -40,7 +43,12 @@ const xSol = (x: number) => (x / KORIDOR_GENISLIK) * HARITA_GENISLIK_PX;
 const yAlt = (y: number) => (y / KORIDOR_UZUNLUK) * HARITA_YUKSEKLIK_PX;
 const kisaAd = (d: GrafDugumu) => (d.ad ?? d.id).split(' (')[0];
 
-export const CanliNavigasyonEkrani: React.FC<Props> = ({ canliRssiMap, aktif = true }) => {
+export const CanliNavigasyonEkrani: React.FC<Props> = ({
+  canliRssiMap,
+  aktif = true,
+  radyoHaritasi,
+  radyoHaritasiOlculen = false,
+}) => {
   const iosMu = Platform.OS === 'ios';
 
   // Simülasyon konumu (yalnızca Y; kullanıcı koridor ortasında yürür)
@@ -51,19 +59,25 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({ canliRssiMap, aktif = t
   // İlk açılışta hedef, başlangıç düğümüyle aynı olmasın
   const [hedefId, setHedefId] = useState<string>(HEDEF_KAPILAR[1]?.id ?? HEDEF_KAPILAR[0]?.id ?? 'D1');
 
-  const [tahminiKonum, setTahminiKonum] = useState<{ x: number; y: number }>({ x: SIM_X_M, y: 0 });
+  const [tahminiKonum, setTahminiKonum] = useState<{ x: number; y: number }>({ x: KORIDOR_ORTA_X, y: 0 });
   const [aktifDugumId, setAktifDugumId] = useState<string>('D1');
   const [sinyalYok, setSinyalYok] = useState<boolean>(false);
 
   // Yalnızca arayüz: teknik ayrıntılar bölümü açık mı
   const [ayrintiAcik, setAyrintiAcik] = useState<boolean>(false);
 
-  // 8 beacon için bağımsız 1B Kalman filtreleri (Q=0.1, R=4)
+  // Beacon başına bağımsız 1B Kalman filtreleri (Q=0.1, R=4)
   const kalmanFiltreleriRef = useRef<KalmanFiltresi1B[]>(
     Array.from({ length: BEACON_SAYISI }, () => new KalmanFiltresi1B(0.1, 4))
   );
-  const oncekiKonumRef = useRef<{ x: number; y: number }>({ x: SIM_X_M, y: 0 });
+  const oncekiKonumRef = useRef<{ x: number; y: number }>({ x: KORIDOR_ORTA_X, y: 0 });
   const aktifDugumRef = useRef<string>('D1');
+
+  // Kestirimde kullanılan radyo haritası. Ref ile tutulur ki motor fonksiyonu sabit kalsın.
+  const radyoHaritasiRef = useRef<ReferansNoktasi[]>(radyoHaritasi ?? ORNEK_RADYO_HARITASI);
+  useEffect(() => {
+    radyoHaritasiRef.current = radyoHaritasi ?? ORNEK_RADYO_HARITASI;
+  }, [radyoHaritasi]);
 
   const simuleYAyarla = useCallback((y: number) => {
     simuleYRef.current = y;
@@ -87,7 +101,7 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({ canliRssiMap, aktif = t
     });
 
     // 2. WKNN (K=4). Geçersizse son konum korunur.
-    const hamKonum = wknnKonumBul(filtreliVektor, ORNEK_RADYO_HARITASI, 4);
+    const hamKonum = wknnKonumBul(filtreliVektor, radyoHaritasiRef.current, 4);
     if (!hamKonum) return;
 
     // 3. EMA konum yumuşatma
@@ -138,7 +152,7 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({ canliRssiMap, aktif = t
     if (iosMu || !aktif) return;
     setSinyalYok(false);
     const timer = setInterval(() => {
-      konumuIsle(simuleRssiVektoru(SIM_X_M, simuleYRef.current));
+      konumuIsle(simuleRssiVektoru(KORIDOR_ORTA_X, simuleYRef.current));
     }, SIM_TIK_MS);
     return () => clearInterval(timer);
   }, [iosMu, aktif, konumuIsle]);
@@ -292,6 +306,14 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({ canliRssiMap, aktif = t
         </View>
       </View>
 
+      {/* KONUM HARİTASININ KAYNAĞI */}
+      <View style={stil.kaynakSatir}>
+        <DurumRozeti
+          metin={radyoHaritasiOlculen ? 'Konum haritası: ölçülen veri' : 'Konum haritası: teorik model'}
+          ton={radyoHaritasiOlculen ? 'basarili' : 'uyari'}
+        />
+      </View>
+
       {/* KORİDOR HARİTASI */}
       <View style={ortak.kart}>
         <Text style={ortak.kartBaslik}>Koridor haritası</Text>
@@ -374,6 +396,11 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({ canliRssiMap, aktif = t
             </Text>
             <Text style={[ortak.etiket, { marginTop: 12 }]}>Rota</Text>
             <Text style={stil.ayrintiYazi}>{rotaVar ? rotaYolu.join(' → ') : 'Hesaplanamadı'}</Text>
+            <Text style={[ortak.etiket, { marginTop: 12 }]}>Radyo haritası</Text>
+            <Text style={stil.ayrintiYazi}>
+              {radyoHaritasiOlculen ? 'Saha ölçümlerinden üretildi' : 'Teorik model (path-loss)'} ·{' '}
+              {(radyoHaritasi ?? ORNEK_RADYO_HARITASI).length} nokta
+            </Text>
           </View>
         )}
       </View>
@@ -468,6 +495,8 @@ const stil = StyleSheet.create({
   },
   statDeger: { fontSize: 17, fontWeight: '800', color: RENK.metin },
   statEtiket: { fontSize: 11, fontWeight: '700', color: RENK.metinSoluk, marginTop: 3, textTransform: 'uppercase' },
+
+  kaynakSatir: { marginBottom: 14 },
 
   haritaMerkez: { alignItems: 'center', paddingVertical: 10 },
   koridorKutu: {

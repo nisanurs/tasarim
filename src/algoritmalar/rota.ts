@@ -14,8 +14,8 @@ export interface GrafKenari {
 }
 
 export interface RotaSonucu {
-    yol: string[];         // İzlenecek düğüm ID'leri. Rota yoksa boş dizi.
-    toplamMesafe: number;  // Toplam yürüme mesafesi (metre). Rota yoksa Infinity.
+    yol: string[];         // İzlenecek düğüm ID'leri.
+    toplamMesafe: number; 
 }
 
 // 1. Kullanıcının anlık (x, y) konumunu en yakın koridor düğümüne eşler (Snap-to-Graph).

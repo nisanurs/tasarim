@@ -1,4 +1,4 @@
-import { MIN_RSSI, referansKoordinati } from '../data/koridorHaritasi';
+import { MIN_RSSI, noktaKoordinati } from '../data/koridorHaritasi';
 import { KayitSatiri } from './kalicilik';
 
 // Excel'in UTF-8'i doğru tanıması için dosya başına BOM eklenir
@@ -14,16 +14,10 @@ export function csvIcerigiUret(kayitlar: KayitSatiri[], beaconSayisi: number): s
     ].join(',');
 
     const satirlar = kayitlar.map((k) => {
-        let x = '';
-        let y = '';
-        if (k.mod === 'REFERANS') {
-            const no = Number(k.noktaId.slice(3)); // "RP_07" -> 7
-            if (Number.isInteger(no) && no >= 1) {
-                const koordinat = referansKoordinati(no - 1);
-                x = String(koordinat.x);
-                y = String(koordinat.y);
-            }
-        }
+        // REFERANS, TEST ve DOGRULAMA noktalarının koordinatı ayar dosyasından gelir; YURUME için boş
+        const koordinat = noktaKoordinati(k.mod, k.noktaId);
+        const x = koordinat ? String(koordinat.x) : '';
+        const y = koordinat ? String(koordinat.y) : '';
 
         const rssiDegerleri = beaconAdlari.map((ad) => k.rssi[ad] ?? MIN_RSSI);
         const bayat = k.bayat === undefined ? '' : k.bayat ? 1 : 0;

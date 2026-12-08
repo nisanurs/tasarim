@@ -1,58 +1,97 @@
-import { ReferansNoktasi } from '../algoritmalar/konumlandirma';
+import { Koordinat, ReferansNoktasi } from '../algoritmalar/konumlandirma';
 import { GrafDugumu, GrafKenari } from '../algoritmalar/rota';
+import {
+    KORIDOR_GENISLIK,
+    KORIDOR_UZUNLUK,
+    BEACON_KOORDINATLARI,
+    BEACON_SAYISI,
+    MIN_GORUNEN_BEACON,
+    RP_SUTUN_X,
+    RP_SATIR_ARALIK_M,
+    DUGUM_ARALIK_M,
+    KAPI_TANIMLARI,
+    TEST_NOKTALARI_KOORDINAT,
+    DOGRULAMA_NOKTALARI_KOORDINAT,
+    YURUME_UZUNLUK_M,
+    WAYPOINT_ARALIK_M,
+} from './koridorAyari';
 
-export const KORIDOR_GENISLIK = 6; // metre
-export const KORIDOR_UZUNLUK = 72; // metre
+// Ayar dosyasındaki değerler diğer dosyalara buradan sunulur (tek içe aktarma noktası)
+export {
+    KORIDOR_GENISLIK,
+    KORIDOR_UZUNLUK,
+    BEACON_KOORDINATLARI,
+    BEACON_SAYISI,
+    MIN_GORUNEN_BEACON,
+    YURUME_UZUNLUK_M,
+    WAYPOINT_ARALIK_M,
+};
+
 export const MIN_RSSI = -100; // "sinyal yok" değeri
 export const MAX_RSSI = -45;
 
-// 8 Beacon'ın 6m x 72m koridordaki fiziksel koordinatları (metre)
-export const BEACON_KOORDINATLARI = [
-    { id: 'B1', x: 0.5, y: 2 },
-    { id: 'B2', x: 5.5, y: 11 },
-    { id: 'B3', x: 0.5, y: 21 },
-    { id: 'B4', x: 5.5, y: 31 },
-    { id: 'B5', x: 0.5, y: 41 },
-    { id: 'B6', x: 5.5, y: 51 },
-    { id: 'B7', x: 0.5, y: 61 },
-    { id: 'B8', x: 5.5, y: 70 },
-];
+// Simülasyonda ve harita çiziminde koridorun ortası
+export const KORIDOR_ORTA_X = KORIDOR_GENISLIK / 2;
 
-// 24 Düğümlü Koridor Grafı (Her 3 metrede bir merkez koridor düğümü: x = 3m)
-export const KORIDOR_DUGUMLERI: GrafDugumu[] = Array.from({ length: 24 }, (_, i) => {
+// ---------------------------------------------------------------------------
+// Koridor grafı: her DUGUM_ARALIK_M metrede bir merkez düğümü (x = koridor ortası)
+// ---------------------------------------------------------------------------
+export const DUGUM_SAYISI = Math.floor(KORIDOR_UZUNLUK / DUGUM_ARALIK_M) + 1;
+
+export const KORIDOR_DUGUMLERI: GrafDugumu[] = Array.from({ length: DUGUM_SAYISI }, (_, i) => {
     const no = i + 1;
-    const y = i * 3; // 0m, 3m, 6m ... 69m
-    let ad: string | undefined;
-
-    if (no === 1) ad = 'Ana Giriş';
-    if (no === 8) ad = 'Kapı K1 (21m)';
-    if (no === 14) ad = 'Danışma (39m)';
-    if (no === 19) ad = 'Kapı K2 (54m)';
-    if (no === 24) ad = 'Kapı K3 (69m)';
-
-    return { id: `D${no}`, x: 3, y, ad };
+    const y = i * DUGUM_ARALIK_M;
+    const kapi = KAPI_TANIMLARI.find((k) => k.dugumNo === no);
+    const ad = kapi ? (y === 0 ? kapi.ad : `${kapi.ad} (${y}m)`) : undefined;
+    return { id: `D${no}`, x: KORIDOR_ORTA_X, y, ad };
 });
 
 // Kullanıcının hedef olarak seçebileceği kapılar
 export const HEDEF_KAPILAR = KORIDOR_DUGUMLERI.filter((d) => d.ad !== undefined);
 
-// Ardışık düğümler arasındaki 3 metrelik yürüme kenarları
-export const KORIDOR_KENARLARI: GrafKenari[] = Array.from({ length: 23 }, (_, i) => ({
+// Ardışık düğümler arasındaki yürüme kenarları
+export const KORIDOR_KENARLARI: GrafKenari[] = Array.from({ length: DUGUM_SAYISI - 1 }, (_, i) => ({
     kaynak: `D${i + 1}`,
     hedef: `D${i + 2}`,
-    mesafe: 3,
+    mesafe: DUGUM_ARALIK_M,
 }));
 
 // ---------------------------------------------------------------------------
-// Referans noktası (RP) geometrisi: 3 sütun x 18 satır = 54 nokta
-// Tek bir yerde tanımlı; hem radyo haritası hem veri toplama simülasyonu kullanır.
+// Ölçüm noktaları
 // ---------------------------------------------------------------------------
-export function referansKoordinati(index: number): { x: number; y: number } {
-    const sutun = index % 3; // 0 (1.5m), 1 (3.0m), 2 (4.5m)
-    const satir = Math.floor(index / 3); // 0..17 (her 4 metrede bir)
-    return { x: 1.5 + sutun * 1.5, y: satir * 4 };
+const RP_SATIR_SAYISI = Math.floor(KORIDOR_UZUNLUK / RP_SATIR_ARALIK_M) + 1;
+export const REFERANS_SAYISI = RP_SATIR_SAYISI * RP_SUTUN_X.length;
+export const TEST_SAYISI = TEST_NOKTALARI_KOORDINAT.length;
+export const DOGRULAMA_SAYISI = DOGRULAMA_NOKTALARI_KOORDINAT.length;
+
+// Referans noktası (RP) geometrisi: sütunlar x RP_SUTUN_X, satırlar her RP_SATIR_ARALIK_M metrede bir
+export function referansKoordinati(index: number): Koordinat {
+    const sutun = index % RP_SUTUN_X.length;
+    const satir = Math.floor(index / RP_SUTUN_X.length);
+    return { x: RP_SUTUN_X[sutun], y: satir * RP_SATIR_ARALIK_M };
 }
 
+export function testKoordinati(index: number): Koordinat {
+    return TEST_NOKTALARI_KOORDINAT[index] ?? { x: KORIDOR_ORTA_X, y: 0 };
+}
+
+export function dogrulamaKoordinati(index: number): Koordinat {
+    return DOGRULAMA_NOKTALARI_KOORDINAT[index] ?? { x: KORIDOR_ORTA_X, y: 0 };
+}
+
+// "RP_07", "TP_03", "VP_02" gibi bir nokta id'sinin sahadaki koordinatı. Bilinmiyorsa null.
+export function noktaKoordinati(mod: string, noktaId: string): Koordinat | null {
+    const no = Number(noktaId.slice(3));
+    if (!Number.isInteger(no) || no < 1) return null;
+    if (mod === 'REFERANS') return no <= REFERANS_SAYISI ? referansKoordinati(no - 1) : null;
+    if (mod === 'TEST') return TEST_NOKTALARI_KOORDINAT[no - 1] ?? null;
+    if (mod === 'DOGRULAMA') return DOGRULAMA_NOKTALARI_KOORDINAT[no - 1] ?? null;
+    return null;
+}
+
+// ---------------------------------------------------------------------------
+// Teorik / simüle RSSI
+// ---------------------------------------------------------------------------
 const sinirla = (rssi: number) => Math.max(MIN_RSSI, Math.min(MAX_RSSI, rssi));
 
 // Gürültüsüz teorik RSSI (log-distance path loss: RSSI = -58 - 22 * log10(d))
@@ -63,7 +102,7 @@ export function teorikRssiVektoru(x: number, y: number): number[] {
     });
 }
 
-// Gauss gürültülü simüle RSSI (gerçek RSSI dağılımına tekdüzeden daha yakın)
+// Gauss gürültülü simüle RSSI (yalnızca iOS dışı simülasyonda kullanılır)
 export function simuleRssiVektoru(x: number, y: number, sigma = 2): number[] {
     return teorikRssiVektoru(x, y).map((r) => {
         const u1 = Math.random() || 1e-9;
@@ -73,9 +112,9 @@ export function simuleRssiVektoru(x: number, y: number, sigma = 2): number[] {
     });
 }
 
-// Teorik (yer tutucu) radyo haritası. Saha ölçümleri bitince
-// olcumlerdenRadyoHaritasi() ile gerçek haritayla değiştirin.
-export const ORNEK_RADYO_HARITASI: ReferansNoktasi[] = Array.from({ length: 54 }, (_, i) => {
+// Teorik (yer tutucu) radyo haritası. Tüm referans noktaları ölçülünce uygulama
+// otomatik olarak olcumlerdenRadyoHaritasi() ile üretilen gerçek haritaya geçer.
+export const ORNEK_RADYO_HARITASI: ReferansNoktasi[] = Array.from({ length: REFERANS_SAYISI }, (_, i) => {
     const { x, y } = referansKoordinati(i);
     return {
         id: `RP_${String(i + 1).padStart(2, '0')}`,
@@ -97,8 +136,12 @@ export function olcumlerdenRadyoHaritasi(
 
     for (const s of satirlar) {
         if (s.mod !== 'REFERANS') continue;
-        const g = gruplar.get(s.noktaId) ?? { toplam: Array(8).fill(0), adet: Array(8).fill(0) };
-        for (let i = 0; i < 8; i++) {
+        const g =
+            gruplar.get(s.noktaId) ?? {
+                toplam: Array(BEACON_SAYISI).fill(0),
+                adet: Array(BEACON_SAYISI).fill(0),
+            };
+        for (let i = 0; i < BEACON_SAYISI; i++) {
             const r = s.rssi[`B${i + 1}`];
             if (r !== undefined && r > MIN_RSSI) {
                 g.toplam[i] += r;
@@ -120,3 +163,41 @@ export function olcumlerdenRadyoHaritasi(
             };
         });
 }
+
+// ---------------------------------------------------------------------------
+// Ayar doğrulama: yanlış girilmiş değerleri uyarı olarak üretir (uygulamayı durdurmaz)
+// ---------------------------------------------------------------------------
+function ayariDogrula(): string[] {
+    const uyarilar: string[] = [];
+
+    for (const b of BEACON_KOORDINATLARI) {
+        if (b.x < 0 || b.x > KORIDOR_GENISLIK || b.y < 0 || b.y > KORIDOR_UZUNLUK) {
+            uyarilar.push(`Ayar: ${b.id} koridorun dışında görünüyor (x=${b.x}, y=${b.y}).`);
+        }
+    }
+    for (const k of KAPI_TANIMLARI) {
+        if (k.dugumNo < 1 || k.dugumNo > DUGUM_SAYISI) {
+            uyarilar.push(`Ayar: "${k.ad}" kapısının düğüm numarası (${k.dugumNo}) geçersiz; 1 ile ${DUGUM_SAYISI} arasında olmalı.`);
+        }
+    }
+    if (HEDEF_KAPILAR.length < 2) {
+        uyarilar.push('Ayar: en az 2 geçerli kapı tanımlayın.');
+    }
+    for (const x of RP_SUTUN_X) {
+        if (x < 0 || x > KORIDOR_GENISLIK) uyarilar.push(`Ayar: referans sütunu x=${x} koridorun dışında.`);
+    }
+    for (const n of [...TEST_NOKTALARI_KOORDINAT, ...DOGRULAMA_NOKTALARI_KOORDINAT]) {
+        if (n.x < 0 || n.x > KORIDOR_GENISLIK || n.y < 0 || n.y > KORIDOR_UZUNLUK) {
+            uyarilar.push(`Ayar: test/doğrulama noktası (${n.x}, ${n.y}) koridorun dışında.`);
+        }
+    }
+    if (YURUME_UZUNLUK_M > KORIDOR_UZUNLUK) {
+        uyarilar.push('Ayar: yürüme parkuru koridordan uzun.');
+    }
+    if (YURUME_UZUNLUK_M % WAYPOINT_ARALIK_M !== 0) {
+        uyarilar.push('Ayar: yürüme uzunluğu ara nokta aralığına tam bölünmüyor.');
+    }
+    return uyarilar;
+}
+
+export const AYAR_UYARILARI: string[] = ayariDogrula();

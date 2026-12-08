@@ -1,16 +1,15 @@
 export class HareketliOrtalamaFiltresi {
-    private pencereBoyutu: number;
+    private pencereBoyutu: number; //hafizada tutulacak son ölçüm sayısı
     private sonOlcumler: number[] = [];
 
     constructor(pencereBoyutu: number) {
-        // 0 veya negatif pencere NaN üretirdi; en az 1 olmalı
+        // en az 1 kontrolü
         this.pencereBoyutu = Math.max(1, Math.floor(pencereBoyutu));
     }
 
     guncelle(rssi: number): number {
-        // Geçersiz (NaN/Infinity) ölçüm ortalamayı bozmasın
-        if (Number.isFinite(rssi)) {
-            this.sonOlcumler.push(rssi);
+        if (Number.isFinite(rssi)) {// Geçerli ölçümse listeye ekle
+            this.sonOlcumler.push(rssi); 
             if (this.sonOlcumler.length > this.pencereBoyutu) {
                 this.sonOlcumler.shift();
             }
@@ -66,7 +65,7 @@ export class KalmanFiltresi1B {
 
 /*
  * DOSYA ÖZETİ: filtreler.ts (Sinyal Gürültü Giderme Katmanı)
- * - HareketliOrtalamaFiltresi: son N ölçümün aritmetik ortalaması (basit, düşük maliyetli).
+ * - HareketliOrtalamaFiltresi: son N ölçümün aritmetik ortalaması alınır.
  * - KalmanFiltresi1B: önceki tahmin ile yeni ölçümü Q ve R katsayılarıyla ağırlıklandırır.
  * - Ham RSSI, konumlandırmaya girmeden önce bu sınıflardan geçirilir. Tezde filtresiz veri,
  *   hareketli ortalama ve Kalman'ın konum hatasına etkisi bu sınıflarla kıyaslanır.

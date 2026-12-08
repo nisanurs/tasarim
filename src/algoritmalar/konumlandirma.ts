@@ -10,18 +10,8 @@ export interface ReferansNoktasi {
     rssiVektoru: number[];   // 8 beacon'ın ortalama RSSI dizisi: [-65, -70, ...]
 }
 
-// "Sinyal yok" değeri. koridorHaritasi.ts bu dosyayı içe aktardığı için
-// döngüsel bağımlılık olmasın diye burada ayrıca tanımlıdır.
-export const YOK_RSSI = -100;
+export const YOK_RSSI = -100; // RSSI yok demek için kullanılan değer. Tezde -100dBm altı sinyal yok sayıldı.
 
-/*
- * 1. Ana Yöntem: Ağırlıklı K-En Yakın Komşu (WKNN Fingerprinting)
- *
- * - Harita boşsa, vektör uzunluğu uyuşmuyorsa veya hiçbir boyut karşılaştırılamıyorsa null döner.
- * - Hem anlık ölçümde hem referansta "sinyal yok" olan beacon karşılaştırmadan çıkarılır.
- * - Farklı sayıda boyut karşılaştırılan noktalar adil olsun diye mesafe boyut sayısına
- *   göre normalize edilir (RMS).
- */
 export function wknnKonumBul(
     anlikRssi: number[],
     radyoHaritasi: ReferansNoktasi[],
@@ -74,7 +64,7 @@ export function wknnKonumBul(
     };
 }
 
-// 2. Karşılaştırma Yöntemi: En Güçlü Beacon Yakınlığı (Proximity). Veri yoksa null.
+// 2. Karşılaştırma Yöntemi: En Güçlü Beacon Yakınlığı (Proximity). 
 export function enGucluBeaconKonumBul(
     anlikRssi: number[],
     beaconKoordinatlari: Koordinat[]

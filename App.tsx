@@ -9,7 +9,23 @@ import { useBeaconTarama } from './src/hooks/useBeaconTarama';
 import { CanliFiltreKarti } from './src/components/CanliFiltreKarti';
 import { CanliNavigasyonEkrani } from './src/components/CanliNavigasyonEkrani';
 import { DurumRozeti, RozetTonu } from './src/components/DurumRozeti';
-import { referansKoordinati, simuleRssiVektoru, MIN_RSSI } from './src/data/koridorHaritasi';
+import {
+  AYAR_UYARILARI,
+  BEACON_SAYISI,
+  DOGRULAMA_SAYISI,
+  KORIDOR_ORTA_X,
+  MIN_GORUNEN_BEACON,
+  MIN_RSSI,
+  REFERANS_SAYISI,
+  TEST_SAYISI,
+  WAYPOINT_ARALIK_M,
+  YURUME_UZUNLUK_M,
+  dogrulamaKoordinati,
+  olcumlerdenRadyoHaritasi,
+  referansKoordinati,
+  simuleRssiVektoru,
+  testKoordinati,
+} from './src/data/koridorHaritasi';
 import {
   KayitSatiri,
   OlcumModu,
@@ -34,17 +50,14 @@ interface OlcumAyari {
 }
 
 const BEACON_UUID = 'E2C56DB5-DFFB-48D2-B060-D0F5A71096E0';
-const BEACON_SAYISI = 8;
 const ORNEK_HEDEFI = 30;
-const YURUME_UZUNLUK_M = 60;
-const WAYPOINT_ARALIK_M = 6;
-const MAX_WAYPOINT = YURUME_UZUNLUK_M / WAYPOINT_ARALIK_M + 1; // WP_01 (0m) ... WP_11 (60m)
-const MIN_GORUNEN_BEACON = 3; // Bunun altında konum kestirimi güvenilmez
+const MAX_WAYPOINT = YURUME_UZUNLUK_M / WAYPOINT_ARALIK_M + 1; // WP_01 (0m) ... son nokta
+const YURUME_NOKTA_ID = `YURUME_PARKURU_${YURUME_UZUNLUK_M}M`;
 const EKRAN_AC_KALSIN_ETIKETI = 'aeroguide-olcum';
 
-const REFERANS_NOKTALARI = Array.from({ length: 54 }, (_, i) => `RP_${String(i + 1).padStart(2, '0')}`);
-const TEST_NOKTALARI = Array.from({ length: 24 }, (_, i) => `TP_${String(i + 1).padStart(2, '0')}`);
-const DOGRULAMA_NOKTALARI = Array.from({ length: 10 }, (_, i) => `VP_${String(i + 1).padStart(2, '0')}`);
+const REFERANS_NOKTALARI = Array.from({ length: REFERANS_SAYISI }, (_, i) => `RP_${String(i + 1).padStart(2, '0')}`);
+const TEST_NOKTALARI = Array.from({ length: TEST_SAYISI }, (_, i) => `TP_${String(i + 1).padStart(2, '0')}`);
+const DOGRULAMA_NOKTALARI = Array.from({ length: DOGRULAMA_SAYISI }, (_, i) => `VP_${String(i + 1).padStart(2, '0')}`);
 const YONLER = ['0°', '90°', '180°', '270°'];
 
 // Yalnızca görünüm: mod adlarının kullanıcıya gösterilen karşılıkları (iç değerler değişmez)
@@ -58,7 +71,7 @@ const MOD_ACIKLAMALARI: Record<OlcumModu, string> = {
   REFERANS: 'Sabit referans noktalarında her yönde ölçüm alır. Konum haritasının (parmak izi) ham verisidir.',
   TEST: 'Test noktalarında ölçüm alır. Konumlandırma doğruluğunu sınamak için kullanılır.',
   DOGRULAMA: 'Doğrulama noktalarında ölçüm alır. Sonuçları bağımsız olarak kontrol etmek içindir.',
-  YURUME: '60 mlik parkuru yürürken ölçüm alır; her 6 m de ara noktayı işaretlersiniz.',
+  YURUME: `${YURUME_UZUNLUK_M} m uzunluğundaki parkuru yürürken ölçüm alır; her ${WAYPOINT_ARALIK_M} m'de bir ara noktayı işaretlersiniz.`,
 };
 
 // RSSI (-100..-45) -> %0..%100 çubuk doluluğu ve renk
@@ -108,7 +121,7 @@ function Uygulama() {
 
   const aktifNoktaListesi =
     mod === 'REFERANS' ? REFERANS_NOKTALARI : mod === 'TEST' ? TEST_NOKTALARI : DOGRULAMA_NOKTALARI;
-  const aktifNoktaAdi = mod === 'YURUME' ? 'YURUME_PARKURU_60M' : aktifNoktaListesi[seciliNoktaIndex] ?? aktifNoktaListesi[0];
+  const aktifNoktaAdi = mod === 'YURUME' ? YURUME_NOKTA_ID : aktifNoktaListesi[seciliNoktaIndex] ?? aktifNoktaListesi[0];
   const efektifYon = mod === 'REFERANS' ? yon : '0°';
 
   // Zamanlayıcının her zaman GÜNCEL ayarları görmesi için (stale closure çözümü).
@@ -136,6 +149,23 @@ function Uygulama() {
   }, [kayitlar, oturum, mod, aktifNoktaAdi, efektifYon]);
 
   const toplamOlcum = mod === 'REFERANS' ? REFERANS_NOKTALARI.length * YONLER.length : aktifNoktaListesi.length;
+
+  // Navigasyonun kullanacağı radyo haritası: TÜM referans noktaları gerçek (simülasyon olmayan)
+  // ölçümlerle doluysa ölçülen harita, değilse teorik harita (undefined) kullanılır.
+  const { radyoHaritasi, radyoHaritasiOlculen } = useMemo(() => {
+    const satirlar = kayitlar.filter(
+      (k) =>
+        k.mod === 'REFERANS' &&
+        k.kaynak !== 'SIM' &&
+        !k.bayat &&
+        Number(k.noktaId.slice(3)) >= 1 &&
+        Number(k.noktaId.slice(3)) <= REFERANS_SAYISI
+    );
+    const olculen = olcumlerdenRadyoHaritasi(satirlar);
+    return olculen.length === REFERANS_SAYISI
+      ? { radyoHaritasi: olculen, radyoHaritasiOlculen: true }
+      : { radyoHaritasi: undefined, radyoHaritasiOlculen: false };
+  }, [kayitlar]);
 
   // ---- Kalıcı depolama yardımcıları ----
 
@@ -230,16 +260,20 @@ function Uygulama() {
     if (iosMu) return iosRssiOku();
 
     const a = ayarRef.current;
-    let x = 3;
+    let x = KORIDOR_ORTA_X;
     let y = 0;
     if (a.mod === 'REFERANS') {
       const k = referansKoordinati(a.seciliNoktaIndex);
       x = k.x;
       y = k.y;
     } else if (a.mod === 'TEST') {
-      y = a.seciliNoktaIndex * 3;
+      const k = testKoordinati(a.seciliNoktaIndex);
+      x = k.x;
+      y = k.y;
     } else if (a.mod === 'DOGRULAMA') {
-      y = a.seciliNoktaIndex * 7 + 1.5;
+      const k = dogrulamaKoordinati(a.seciliNoktaIndex);
+      x = k.x;
+      y = k.y;
     } else {
       y = Math.min(YURUME_UZUNLUK_M, ornekRef.current * 1.2); // ~1.2 m/s yürüyüş
     }
@@ -370,7 +404,7 @@ function Uygulama() {
     satirEkle({
       timestamp: new Date().toISOString(),
       mod: 'YURUME',
-      noktaId: 'YURUME_PARKURU_60M',
+      noktaId: YURUME_NOKTA_ID,
       yon: '0°',
       oturum,
       ornekNo: ornekRef.current,
@@ -442,6 +476,7 @@ function Uygulama() {
   const pasif = kayitAktif && { opacity: 0.4 };
 
   const durumMesajlari: DurumMesaji[] = [
+    ...AYAR_UYARILARI.map((metin) => ({ kritik: false, metin })),
     ...(iosMu ? durumMesajlariUret(tarayiciDurumu, tarayiciHatasi) : []),
     ...(depolamaHatasi ? [{ kritik: true, metin: depolamaHatasi }] : []),
   ];
@@ -492,7 +527,7 @@ function Uygulama() {
         </View>
       </View>
 
-      {/* DURUM BANDI: izin / Bluetooth / ranging / depolama hataları */}
+      {/* DURUM BANDI: ayar / izin / Bluetooth / ranging / depolama uyarıları */}
       {durumMesajlari.length > 0 && (
         <View style={styles.durumBandi}>
           {durumMesajlari.map((m) => (
@@ -530,7 +565,12 @@ function Uygulama() {
 
         {/* Navigasyon ekranı unmount edilmez, yalnızca gizlenir: konum ve filtre durumu kaybolmaz */}
         <View style={{ display: aktifEkran === 'NAVIGASYON' ? 'flex' : 'none' }}>
-          <CanliNavigasyonEkrani canliRssiMap={anlikRssi} aktif={aktifEkran === 'NAVIGASYON'} />
+          <CanliNavigasyonEkrani
+            canliRssiMap={anlikRssi}
+            aktif={aktifEkran === 'NAVIGASYON'}
+            radyoHaritasi={radyoHaritasi}
+            radyoHaritasiOlculen={radyoHaritasiOlculen}
+          />
         </View>
 
         {aktifEkran === 'VERI' && (
