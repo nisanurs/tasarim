@@ -28,7 +28,8 @@ interface Props {
 
 const HARITA_GENISLIK_PX = 160;
 // Kısa koridorlarda harita gereksiz uzamasın, uzun koridorlarda ekrana sığsın
-const HARITA_YUKSEKLIK_PX = Math.min(460, Math.max(260, Math.round(KORIDOR_UZUNLUK * 12)));
+// Harita, koridorun gerçek en/boy oranını korur (en fazla 460 px)
+const HARITA_YUKSEKLIK_PX = Math.min(460, Math.round((HARITA_GENISLIK_PX * KORIDOR_UZUNLUK) / KORIDOR_GENISLIK));
 const KONUM_YUMUSATMA = 0.5;
 const SNAP_HISTEREZ_M = 0.75;
 const YURUME_HIZI_MS = 1.2; // m/sn, kalan süre tahmini için
@@ -101,7 +102,7 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
     });
 
     // 2. WKNN (K=4). Geçersizse son konum korunur.
-    const hamKonum = wknnKonumBul(filtreliVektor, radyoHaritasiRef.current, 4);
+    const hamKonum = wknnKonumBul(filtreliVektor, radyoHaritasiRef.current, 3);
     if (!hamKonum) return;
 
     // 3. EMA konum yumuşatma

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Text, View, TouchableOpacity, ScrollView, Platform, AppState, Vibration } from 'react-native';
+import { Text, View, TouchableOpacity, ScrollView, Platform, AppState, Vibration, TextInput } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { File, Paths } from 'expo-file-system';
@@ -32,10 +32,11 @@ import {
   olcumAnahtari,
   olcumuKaydet,
   olcumuSil,
+  topluKayitlariYaz,
   tumunuSil,
   tumunuYukle,
 } from './src/servisler/kalicilik';
-import { csvIcerigiUret } from './src/servisler/csv';
+import { csvIcerigiCozumle, csvIcerigiUret } from './src/servisler/csv';
 import { bilgiVer, onayIste } from './src/yardimcilar/dialog';
 import { DurumMesaji, durumMesajlariUret } from './src/yardimcilar/durumMesajlari';
 import { tarayiciMevcut } from './modules/expo-ibeacon-scanner';
@@ -51,7 +52,7 @@ interface OlcumAyari {
 
 const BEACON_UUID = 'E2C56DB5-DFFB-48D2-B060-D0F5A71096E0';
 const ORNEK_HEDEFI = 30;
-const MAX_WAYPOINT = YURUME_UZUNLUK_M / WAYPOINT_ARALIK_M + 1; // WP_01 (0m) ... son nokta
+const MAX_WAYPOINT = YURUME_UZUNLUK_M / WAYPOINT_ARALIK_M + 1;
 const YURUME_NOKTA_ID = `YURUME_PARKURU_${YURUME_UZUNLUK_M}M`;
 const EKRAN_AC_KALSIN_ETIKETI = 'aeroguide-olcum';
 
@@ -60,7 +61,6 @@ const TEST_NOKTALARI = Array.from({ length: TEST_SAYISI }, (_, i) => `TP_${Strin
 const DOGRULAMA_NOKTALARI = Array.from({ length: DOGRULAMA_SAYISI }, (_, i) => `VP_${String(i + 1).padStart(2, '0')}`);
 const YONLER = ['0°', '90°', '180°', '270°'];
 
-// Yalnızca görünüm: mod adlarının kullanıcıya gösterilen karşılıkları (iç değerler değişmez)
 const MOD_ETIKETLERI: Record<OlcumModu, string> = {
   REFERANS: 'Referans',
   TEST: 'Test',
@@ -74,10 +74,8 @@ const MOD_ACIKLAMALARI: Record<OlcumModu, string> = {
   YURUME: `${YURUME_UZUNLUK_M} m uzunluğundaki parkuru yürürken ölçüm alır; her ${WAYPOINT_ARALIK_M} m'de bir ara noktayı işaretlersiniz.`,
 };
 
-// RSSI (-100..-45) -> %0..%100 çubuk doluluğu ve renk
 const rssiYuzde = (r?: number) => (r === undefined || r <= MIN_RSSI ? 0 : Math.max(0, Math.min(100, ((r + 100) / 55) * 100)));
 const rssiRenk = (r?: number) => (r === undefined || r <= MIN_RSSI ? RENK.cizgi : r > -65 ? RENK.yesil : r > -80 ? RENK.turuncu : RENK.kirmizi);
-// Yalnızca görünüm: ham dBm yerine anlaşılır sinyal kalitesi
 const rssiKalite = (r?: number) => (r === undefined || r <= MIN_RSSI ? 'Yok' : r > -65 ? 'Güçlü' : r > -80 ? 'Orta' : 'Zayıf');
 
 function Uygulama() {
@@ -97,25 +95,21 @@ function Uygulama() {
   const [kayitlar, setKayitlar] = useState<KayitSatiri[]>([]);
   const [waypointSayaci, setWaypointSayaci] = useState<number>(1);
 
-  // Yalnızca arayüz: gelişmiş (filtre karşılaştırma) bölümü açık mı
   const [gelismisAcik, setGelismisAcik] = useState<boolean>(false);
+  const [csvYuklemeAcik, setCsvYuklemeAcik] = useState<boolean>(false);
+  const [csvMetin, setCsvMetin] = useState<string>('');
 
-  // Kalıcı depolama durumu
   const [verilerYuklendi, setVerilerYuklendi] = useState<boolean>(false);
   const [depolamaHatasi, setDepolamaHatasi] = useState<string | null>(null);
 
-  // Beacon taraması (iOS) ve canlı sinyal durumu
   const { anlikRssi, tarayiciDurumu, tarayiciHatasi, b3FiltreSonucu, rssiOku: iosRssiOku, simuleRssiYaz } =
     useBeaconTarama(BEACON_UUID, BEACON_SAYISI);
 
-  const ornekRef = useRef<number>(0); // Sayaç: state güncelleyicisi içinde yan etki oluşmasın diye ref
+  const ornekRef = useRef<number>(0);
   const waypointRef = useRef<number>(1);
-  const islemdeRef = useRef<boolean>(false); // Onay penceresi beklenirken çift basışı engeller
+  const islemdeRef = useRef<boolean>(false);
 
-  // Kayıtların tek doğru kaynağı. State yalnızca ekranı güncellemek için bunun kopyasını tutar;
-  // zamanlayıcı ve kalıcı yazma her zaman güncel diziyi buradan okur.
   const kayitlarRef = useRef<KayitSatiri[]>([]);
-
   const kayitAktifRef = useRef<boolean>(false);
   const arkaPlanUyarisiRef = useRef<boolean>(false);
 
@@ -124,15 +118,12 @@ function Uygulama() {
   const aktifNoktaAdi = mod === 'YURUME' ? YURUME_NOKTA_ID : aktifNoktaListesi[seciliNoktaIndex] ?? aktifNoktaListesi[0];
   const efektifYon = mod === 'REFERANS' ? yon : '0°';
 
-  // Zamanlayıcının her zaman GÜNCEL ayarları görmesi için (stale closure çözümü).
-  // Ref'ler render sırasında değil, render sonrası effect içinde güncellenir.
   const ayarRef = useRef<OlcumAyari>({ mod, noktaId: aktifNoktaAdi, yon: efektifYon, oturum, seciliNoktaIndex });
   useEffect(() => {
     ayarRef.current = { mod, noktaId: aktifNoktaAdi, yon: efektifYon, oturum, seciliNoktaIndex };
     kayitAktifRef.current = kayitAktif;
   });
 
-  // Tamamlanan ölçüm sayısı ve seçili ölçümün mevcut satır sayısı
   const { tamamlananOlcum, mevcutSatirSayisi } = useMemo(() => {
     const sayac = new Map<string, number>();
     for (const k of kayitlar) {
@@ -150,8 +141,6 @@ function Uygulama() {
 
   const toplamOlcum = mod === 'REFERANS' ? REFERANS_NOKTALARI.length * YONLER.length : aktifNoktaListesi.length;
 
-  // Navigasyonun kullanacağı radyo haritası: TÜM referans noktaları gerçek (simülasyon olmayan)
-  // ölçümlerle doluysa ölçülen harita, değilse teorik harita (undefined) kullanılır.
   const { radyoHaritasi, radyoHaritasiOlculen } = useMemo(() => {
     const satirlar = kayitlar.filter(
       (k) =>
@@ -167,9 +156,6 @@ function Uygulama() {
       : { radyoHaritasi: undefined, radyoHaritasiOlculen: false };
   }, [kayitlar]);
 
-  // ---- Kalıcı depolama yardımcıları ----
-
-  // Yeni satırı belleğe ekler ve ait olduğu ölçümün dosyasını diske yazar
   const satirEkle = (satir: KayitSatiri) => {
     kayitlarRef.current = [...kayitlarRef.current, satir];
     setKayitlar(kayitlarRef.current);
@@ -183,7 +169,6 @@ function Uygulama() {
     }
   };
 
-  // Tek bir ölçümün satırlarını hem bellekten hem diskten siler
   const olcumuTamamenSil = (hedef: Pick<KayitSatiri, 'mod' | 'noktaId' | 'yon' | 'oturum'>) => {
     const anahtar = olcumAnahtari(hedef);
     kayitlarRef.current = kayitlarRef.current.filter((k) => olcumAnahtari(k) !== anahtar);
@@ -195,7 +180,6 @@ function Uygulama() {
     }
   };
 
-  // Açılışta: önceki oturumlardan kalan ölçümleri geri yükle
   useEffect(() => {
     let iptal = false;
     (async () => {
@@ -225,7 +209,6 @@ function Uygulama() {
     };
   }, []);
 
-  // Ölçüm sırasında ekran kilitlenmesin (30 sn'lik ölçüm kilitle bozulmasın)
   useEffect(() => {
     if (!kayitAktif) return;
     activateKeepAwakeAsync(EKRAN_AC_KALSIN_ETIKETI).catch(() => { });
@@ -234,7 +217,6 @@ function Uygulama() {
     };
   }, [kayitAktif]);
 
-  // Arka plana geçişte kayıt durdurulur (JS zamanlayıcıları askıya alınır), dönüşte kullanıcı uyarılır
   useEffect(() => {
     const abone = AppState.addEventListener('change', (durum) => {
       if (durum === 'background') {
@@ -255,7 +237,6 @@ function Uygulama() {
     return () => abone.remove();
   }, []);
 
-  // iOS: gerçek tarama (bayatsa bayat=true). iOS dışı: seçili noktaya göre tutarlı simülasyon.
   const rssiOku = (): { rssi: Record<string, number>; bayat: boolean } => {
     if (iosMu) return iosRssiOku();
 
@@ -275,7 +256,7 @@ function Uygulama() {
       x = k.x;
       y = k.y;
     } else {
-      y = Math.min(YURUME_UZUNLUK_M, ornekRef.current * 1.2); // ~1.2 m/s yürüyüş
+      y = Math.min(YURUME_UZUNLUK_M, ornekRef.current * 1.2);
     }
     return {
       rssi: Object.fromEntries(simuleRssiVektoru(x, y).map((r, i) => [`B${i + 1}`, r])),
@@ -283,7 +264,6 @@ function Uygulama() {
     };
   };
 
-  // Ölçüm bitince seçimi otomatik sonraki yöne / noktaya ilerletir (ölçümü başlatmaz)
   const sonrakiOlcumeGec = (a: OlcumAyari) => {
     if (a.mod === 'REFERANS') {
       const yonIndeksi = YONLER.indexOf(a.yon);
@@ -302,7 +282,6 @@ function Uygulama() {
     setOrnekSayaci(0);
   };
 
-  // Kayıt döngüsü: yalnızca kayitAktif değişince kurulur; sayaç ref'te tutulur
   useEffect(() => {
     if (!kayitAktif) return;
 
@@ -339,7 +318,6 @@ function Uygulama() {
     return () => clearInterval(timer);
   }, [kayitAktif]);
 
-  // Ölçümü engelleyen bir durum varsa açıklamasını döndürür
   const kayitEngeli = (): string | null => {
     if (!verilerYuklendi) return 'Kayıtlı veriler yükleniyor, birkaç saniye bekleyin.';
     if (!iosMu) return null;
@@ -359,7 +337,7 @@ function Uygulama() {
       setKayitAktif(false);
       return;
     }
-    if (islemdeRef.current) return; // onay penceresi açıkken ikinci basışı yok say
+    if (islemdeRef.current) return;
     islemdeRef.current = true;
 
     try {
@@ -473,6 +451,31 @@ function Uygulama() {
     }
   };
 
+  const csvIceAktar = () => {
+    const cozumlenen = csvIcerigiCozumle(csvMetin);
+    if (cozumlenen.length === 0) {
+      bilgiVer('Hata', 'Geçerli CSV satırı bulunamadı. Başlık satırıyla birlikte tüm CSV içeriğini yapıştırdığınızdan emin olun.');
+      return;
+    }
+    try {
+      const grupSayisi = topluKayitlariYaz(cozumlenen);
+      const birlesik = new Map<string, KayitSatiri>();
+      for (const k of kayitlarRef.current) {
+        birlesik.set(`${olcumAnahtari(k)}__${k.ornekNo}__${k.timestamp}`, k);
+      }
+      for (const k of cozumlenen) {
+        birlesik.set(`${olcumAnahtari(k)}__${k.ornekNo}__${k.timestamp}`, k);
+      }
+      kayitlarRef.current = Array.from(birlesik.values()).sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+      setKayitlar(kayitlarRef.current);
+      setCsvMetin('');
+      setCsvYuklemeAcik(false);
+      bilgiVer('CSV Yüklendi', `${cozumlenen.length} satır (${grupSayisi} ölçüm grubu) başarıyla içe aktarıldı.`);
+    } catch (e) {
+      bilgiVer('Yükleme Hatası', String(e));
+    }
+  };
+
   const pasif = kayitAktif && { opacity: 0.4 };
 
   const durumMesajlari: DurumMesaji[] = [
@@ -485,7 +488,6 @@ function Uygulama() {
   const rozetMetin = iosMu ? (iosTaramaAktif ? 'Tarama Aktif' : 'Tarama Kapalı') : 'Simülasyon';
   const gorunenBeaconSayisi = Object.values(anlikRssi).filter((r) => r > MIN_RSSI).length;
 
-  // ---- Yalnızca görünüm: "şimdi ne yapmalıyım" cümlesi ve sinyal rozeti ----
   const yonlendirmeMetni =
     aktifEkran === 'NAVIGASYON'
       ? 'Gitmek istediğiniz noktayı seçin. Mavi nokta konumunuzu, turkuaz çizgi izlemeniz gereken rotayı gösterir.'
@@ -513,7 +515,7 @@ function Uygulama() {
     <View style={styles.container}>
       <StatusBar style="light" />
 
-      {/* ÜST BANT (üst boşluk: çentik / Dynamic Island / durum çubuğu) */}
+      {/* ÜST BANT */}
       <View style={[styles.header, { paddingTop: insets.top + 14 }]}>
         <View style={styles.headerIc}>
           <View style={{ flex: 1 }}>
@@ -527,7 +529,7 @@ function Uygulama() {
         </View>
       </View>
 
-      {/* DURUM BANDI: ayar / izin / Bluetooth / ranging / depolama uyarıları */}
+      {/* DURUM BANDI */}
       {durumMesajlari.length > 0 && (
         <View style={styles.durumBandi}>
           {durumMesajlari.map((m) => (
@@ -563,7 +565,6 @@ function Uygulama() {
           <Text style={styles.yonlendirmeYazi}>{yonlendirmeMetni}</Text>
         </View>
 
-        {/* Navigasyon ekranı unmount edilmez, yalnızca gizlenir: konum ve filtre durumu kaybolmaz */}
         <View style={{ display: aktifEkran === 'NAVIGASYON' ? 'flex' : 'none' }}>
           <CanliNavigasyonEkrani
             canliRssiMap={anlikRssi}
@@ -766,7 +767,7 @@ function Uygulama() {
               )}
             </View>
 
-            {/* GELİŞMİŞ: FİLTRE KARŞILAŞTIRMA (katlanır) */}
+            {/* GELİŞMİŞ: FİLTRE KARŞILAŞTIRMA */}
             <View style={styles.kart}>
               <TouchableOpacity style={styles.gelismisTetik} onPress={() => setGelismisAcik((a) => !a)}>
                 <Text style={styles.gelismisYazi}>Gelişmiş: filtre karşılaştırması</Text>
@@ -786,11 +787,49 @@ function Uygulama() {
             <View style={styles.kart}>
               <Text style={styles.kartBaslik}>Toplanan veriler</Text>
               <Text style={[styles.kartAciklama, { marginBottom: 12 }]}>
-                {kayitlar.length} satır kaydedildi. Veriler telefonda saklanır; CSV olarak paylaşabilirsiniz.
+                {kayitlar.length} satır kaydedildi. Veriler telefonda saklanır; CSV olarak paylaşabilir veya dışarıdan yükleyebilirsiniz.
               </Text>
               <TouchableOpacity disabled={kayitAktif} style={[styles.exportButon, pasif]} onPress={csvDisaAktar}>
                 <Text style={styles.anaButonYazi}>📥 CSV Olarak İndir / Paylaş</Text>
               </TouchableOpacity>
+
+              <TouchableOpacity
+                disabled={kayitAktif}
+                style={[styles.anaButon, { backgroundColor: '#1e293b', marginTop: 8 }, pasif]}
+                onPress={() => setCsvYuklemeAcik((v) => !v)}
+              >
+                <Text style={styles.anaButonYazi}>📤 CSV İçeriği Yükle (Yapıştır)</Text>
+              </TouchableOpacity>
+
+              {csvYuklemeAcik && (
+                <View style={{ marginTop: 10 }}>
+                  <TextInput
+                    multiline
+                    value={csvMetin}
+                    onChangeText={setCsvMetin}
+                    placeholder="İndirdiğiniz CSV dosyasının tüm içeriğini buraya yapıştırın..."
+                    placeholderTextColor="#64748b"
+                    style={{
+                      backgroundColor: '#0f172a',
+                      color: '#f8fafc',
+                      borderWidth: 1,
+                      borderColor: '#334155',
+                      borderRadius: 8,
+                      padding: 10,
+                      minHeight: 110,
+                      fontSize: 12,
+                      textAlignVertical: 'top',
+                    }}
+                  />
+                  <TouchableOpacity
+                    style={[styles.anaButon, styles.baslatButon, { marginTop: 8 }]}
+                    onPress={csvIceAktar}
+                  >
+                    <Text style={styles.koyuButonYazi}>✓ Yapıştırılan Verileri Kaydet</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
               <TouchableOpacity
                 disabled={kayitAktif}
                 style={[styles.anaButon, styles.silButon, pasif]}
