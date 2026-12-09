@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { Text, View, TouchableOpacity, Platform, StyleSheet } from 'react-native';
+import { Text, View, TouchableOpacity, Platform, StyleSheet, Animated, Easing } from 'react-native';
 import { KalmanFiltresi1B } from '../algoritmalar/filtreler';
 import { ReferansNoktasi, wknnKonumBul } from '../algoritmalar/konumlandirma';
 import { dijkstraRotaBul, GrafDugumu } from '../algoritmalar/rota';
@@ -21,24 +21,24 @@ import { DurumRozeti, RozetTonu } from './DurumRozeti';
 
 interface Props {
   canliRssiMap: Record<string, number>;
-  aktif?: boolean; // Ekran görünür değilken işlem yapılmaz (sekme gizlenir, unmount edilmez)
-  radyoHaritasi?: ReferansNoktasi[]; // Verilmezse teorik harita kullanılır
-  radyoHaritasiOlculen?: boolean; // true: harita saha ölçümlerinden üretildi (yalnızca rozet için)
+  aktif?: boolean;
+  radyoHaritasi?: ReferansNoktasi[];
+  radyoHaritasiOlculen?: boolean;
 }
 
-const HARITA_GENISLIK_PX = 160;
-// Kısa koridorlarda harita gereksiz uzamasın, uzun koridorlarda ekrana sığsın
-// Harita, koridorun gerçek en/boy oranını korur (en fazla 460 px)
+const HARITA_GENISLIK_PX = 216;
 const HARITA_YUKSEKLIK_PX = Math.min(460, Math.round((HARITA_GENISLIK_PX * KORIDOR_UZUNLUK) / KORIDOR_GENISLIK));
 const KONUM_YUMUSATMA = 0.5;
 const SNAP_HISTEREZ_M = 0.75;
-const YURUME_HIZI_MS = 1.2; // m/sn, kalan süre tahmini için
+const YURUME_HIZI_MS = 1.2;
 const SIM_ADIM_M = 3;
 const SIM_TIK_MS = 500;
 
 const DUGUM_SOZLUGU: Record<string, GrafDugumu> = Object.fromEntries(
   KORIDOR_DUGUMLERI.map((d) => [d.id, d])
 );
+
+const YURUME_DUGUMLERI = KORIDOR_DUGUMLERI.filter((d) => !d.id.startsWith('KAPI_'));
 
 const xSol = (x: number) => (x / KORIDOR_GENISLIK) * HARITA_GENISLIK_PX;
 const yAlt = (y: number) => (y / KORIDOR_UZUNLUK) * HARITA_YUKSEKLIK_PX;
@@ -52,29 +52,44 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
 }) => {
   const iosMu = Platform.OS === 'ios';
 
-  // Simülasyon konumu (yalnızca Y; kullanıcı koridor ortasında yürür)
   const [simuleY, setSimuleY] = useState<number>(0);
   const simuleYRef = useRef<number>(0);
   const [otomatikYuru, setOtomatikYuru] = useState<boolean>(false);
 
-  // İlk açılışta hedef, başlangıç düğümüyle aynı olmasın
   const [hedefId, setHedefId] = useState<string>(HEDEF_KAPILAR[1]?.id ?? HEDEF_KAPILAR[0]?.id ?? 'D1');
-
   const [tahminiKonum, setTahminiKonum] = useState<{ x: number; y: number }>({ x: KORIDOR_ORTA_X, y: 0 });
   const [aktifDugumId, setAktifDugumId] = useState<string>('D1');
   const [sinyalYok, setSinyalYok] = useState<boolean>(false);
-
-  // Yalnızca arayüz: teknik ayrıntılar bölümü açık mı
   const [ayrintiAcik, setAyrintiAcik] = useState<boolean>(false);
 
-  // Beacon başına bağımsız 1B Kalman filtreleri (Q=0.1, R=4)
+  // Canlı radar halesi animasyonu
+  const radarAnim = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(radarAnim, {
+          toValue: 1,
+          duration: 1500,
+          easing: Easing.out(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(radarAnim, {
+          toValue: 0,
+          duration: 0,
+          useNativeDriver: true,
+        }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [radarAnim]);
+
   const kalmanFiltreleriRef = useRef<KalmanFiltresi1B[]>(
     Array.from({ length: BEACON_SAYISI }, () => new KalmanFiltresi1B(0.1, 4))
   );
   const oncekiKonumRef = useRef<{ x: number; y: number }>({ x: KORIDOR_ORTA_X, y: 0 });
   const aktifDugumRef = useRef<string>('D1');
 
-  // Kestirimde kullanılan radyo haritası. Ref ile tutulur ki motor fonksiyonu sabit kalsın.
   const radyoHaritasiRef = useRef<ReferansNoktasi[]>(radyoHaritasi ?? ORNEK_RADYO_HARITASI);
   useEffect(() => {
     radyoHaritasiRef.current = radyoHaritasi ?? ORNEK_RADYO_HARITASI;
@@ -85,14 +100,11 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
     setSimuleY(y);
   }, []);
 
-  // Ekran yeniden görünür olunca eski filtre geçmişi atılır
   useEffect(() => {
     if (aktif) kalmanFiltreleriRef.current.forEach((f) => f.sifirla());
   }, [aktif]);
 
-  // Motor 1: Kalman -> WKNN -> EMA yumuşatma -> histerezisli Snap-to-Graph
   const konumuIsle = useCallback((hamVektor: number[]) => {
-    // 1. Kalman: kaybolan beacon'ın filtresi tek tek sıfırlanır (bayat tahminle devam edilmez)
     const filtreliVektor = hamVektor.map((r, i) => {
       if (r <= MIN_RSSI) {
         kalmanFiltreleriRef.current[i].sifirla();
@@ -101,11 +113,9 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
       return kalmanFiltreleriRef.current[i].guncelle(r);
     });
 
-    // 2. WKNN (K=4). Geçersizse son konum korunur.
     const hamKonum = wknnKonumBul(filtreliVektor, radyoHaritasiRef.current, 3);
     if (!hamKonum) return;
 
-    // 3. EMA konum yumuşatma
     const onceki = oncekiKonumRef.current;
     const yumusakKonum = {
       x: onceki.x + KONUM_YUMUSATMA * (hamKonum.x - onceki.x),
@@ -114,10 +124,9 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
     oncekiKonumRef.current = yumusakKonum;
     setTahminiKonum(yumusakKonum);
 
-    // 4. Snap-to-Graph: önce gerçek en yakın düğüm, sonra mevcut düğümle histerezisli karşılaştırma
-    let enYakin = KORIDOR_DUGUMLERI[0];
+    let enYakin = YURUME_DUGUMLERI[0];
     let enKisaMesafe = Infinity;
-    for (const d of KORIDOR_DUGUMLERI) {
+    for (const d of YURUME_DUGUMLERI) {
       const mesafe = Math.hypot(yumusakKonum.x - d.x, yumusakKonum.y - d.y);
       if (mesafe < enKisaMesafe) {
         enKisaMesafe = mesafe;
@@ -125,7 +134,7 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
       }
     }
 
-    const mevcutDugum = DUGUM_SOZLUGU[aktifDugumRef.current] ?? KORIDOR_DUGUMLERI[0];
+    const mevcutDugum = DUGUM_SOZLUGU[aktifDugumRef.current] ?? YURUME_DUGUMLERI[0];
     const mevcutMesafe = Math.hypot(yumusakKonum.x - mevcutDugum.x, yumusakKonum.y - mevcutDugum.y);
 
     if (enYakin.id !== mevcutDugum.id && enKisaMesafe + SNAP_HISTEREZ_M < mevcutMesafe) {
@@ -134,7 +143,6 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
     }
   }, []);
 
-  // iOS: her beacon olayında (canliRssiMap her olayda yeni nesne olur) motoru çalıştır
   useEffect(() => {
     if (!iosMu || !aktif) return;
 
@@ -148,7 +156,6 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
     konumuIsle(hamVektor);
   }, [iosMu, aktif, canliRssiMap, konumuIsle]);
 
-  // Web simülasyonu: sabit aralıkla ölçüm üretir; Kalman ve EMA gerçek akıştaki gibi çalışır
   useEffect(() => {
     if (iosMu || !aktif) return;
     setSinyalYok(false);
@@ -158,7 +165,6 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
     return () => clearInterval(timer);
   }, [iosMu, aktif, konumuIsle]);
 
-  // Web simülasyonunda "Seçili Kapıya Otomatik Yürü". setState updater içinde yan etki yok.
   useEffect(() => {
     if (iosMu || !otomatikYuru) return;
     const hedefDugum = DUGUM_SOZLUGU[hedefId];
@@ -178,7 +184,6 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
     return () => clearInterval(timer);
   }, [iosMu, otomatikYuru, hedefId, simuleYAyarla]);
 
-  // Motor 2: Dijkstra. Türetilmiş değer olduğu için state değil useMemo.
   const rota = useMemo(
     () => dijkstraRotaBul(aktifDugumId, hedefId, KORIDOR_DUGUMLERI, KORIDOR_KENARLARI),
     [aktifDugumId, hedefId]
@@ -186,37 +191,53 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
   const rotaYolu = rota.yol;
   const kalanMesafe = rota.toplamMesafe;
   const rotaVar = rotaYolu.length > 0 && Number.isFinite(kalanMesafe);
-  const ulasildi = aktifDugumId === hedefId;
 
-  // Yön talimatı Dijkstra rotasındaki bir sonraki düğümden türetilir (snap ile tutarlıdır)
+  const hedefMerkezId = hedefId.replace('KAPI_', '');
+  const ulasildi = aktifDugumId === hedefMerkezId || aktifDugumId === hedefId;
+
   const yonTalimati = useMemo(() => {
     const hedef = DUGUM_SOZLUGU[hedefId];
-    if (!hedef) return { ikon: '🧭', baslik: 'Hedef seçin', detay: '' };
+    if (!hedef) return { ikon: '🧭', baslik: 'Hedef seçin', detay: '', ileriMi: true };
 
     const kapiAdi = hedef.ad ?? hedefId;
+    const yonTaraf = hedef.x < KORIDOR_ORTA_X ? 'solunuzda' : 'sağınızda';
 
     if (ulasildi) {
-      return { ikon: '🎉', baslik: 'Hedefe ulaştınız!', detay: `${kapiAdi} noktasındasınız.` };
+      return {
+        ikon: hedef.x < KORIDOR_ORTA_X ? '⬅️' : '➡️',
+        baslik: 'Hedefe ulaştınız!',
+        detay: `${kapiAdi} kapısı hemen ${yonTaraf}.`,
+        ileriMi: true,
+      };
     }
 
     const aktifDugum = DUGUM_SOZLUGU[aktifDugumId];
     const sonrakiDugum = rotaVar ? DUGUM_SOZLUGU[rotaYolu[1]] : undefined;
     if (!aktifDugum || !sonrakiDugum) {
-      return { ikon: '⚠️', baslik: 'Rota bulunamadı', detay: 'Hedefe giden bir yol hesaplanamadı.' };
+      return { ikon: '⚠️', baslik: 'Rota bulunamadı', detay: 'Hedefe giden bir yol hesaplanamadı.', ileriMi: true };
     }
 
-    const ileriMi = sonrakiDugum.y > aktifDugum.y;
+    const ileriMi = sonrakiDugum.y >= aktifDugum.y;
     const sureSn = Math.round(kalanMesafe / YURUME_HIZI_MS);
     return {
       ikon: ileriMi ? '⬆️' : '⬇️',
       baslik: ileriMi ? 'Koridor boyunca ileri yürüyün' : 'Geri dönüp koridorda ilerleyin',
       detay: `${kapiAdi} noktasına ${kalanMesafe.toFixed(0)} m (~${sureSn} sn)`,
+      ileriMi,
     };
   }, [hedefId, aktifDugumId, ulasildi, rotaVar, rotaYolu, kalanMesafe]);
 
-  // Haritada çizilecek rota segmentleri
+  // Haritada çizilecek rota segmentleri (yön oklarıyla birlikte)
   const rotaSegmentleri = useMemo(() => {
-    const segmentler: Array<{ key: string; left: number; bottom: number; width: number; height: number }> = [];
+    const segmentler: Array<{
+      key: string;
+      left: number;
+      bottom: number;
+      width: number;
+      height: number;
+      yatay: boolean;
+      yonOk: string;
+    }> = [];
     for (let i = 0; i < rotaYolu.length - 1; i++) {
       const a = DUGUM_SOZLUGU[rotaYolu[i]];
       const b = DUGUM_SOZLUGU[rotaYolu[i + 1]];
@@ -226,143 +247,230 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
       const y1 = yAlt(a.y);
       const x2 = xSol(b.x);
       const y2 = yAlt(b.y);
+      const yatay = Math.abs(x2 - x1) > Math.abs(y2 - y1);
+      const yonOk = yatay ? (x2 > x1 ? '›' : '‹') : y2 > y1 ? '▲' : '▼';
 
       segmentler.push({
         key: `${a.id}-${b.id}`,
-        left: Math.min(x1, x2) - 3,
-        bottom: Math.min(y1, y2) - 3,
-        width: Math.max(6, Math.abs(x2 - x1) + 6),
-        height: Math.max(6, Math.abs(y2 - y1) + 6),
+        left: Math.min(x1, x2) - 4,
+        bottom: Math.min(y1, y2) - 4,
+        width: Math.max(8, Math.abs(x2 - x1) + 8),
+        height: Math.max(8, Math.abs(y2 - y1) + 8),
+        yatay,
+        yonOk,
       });
     }
     return segmentler;
   }, [rotaYolu]);
 
-  // ---- Yalnızca görünüm için türetilen değerler ----
+  // Metre cetveli işaretleri (0m, 3m, 6m, 9m)
+  const metreIsaretleri = useMemo(() => {
+    const adim = 3;
+    const liste: number[] = [];
+    for (let m = 0; m <= KORIDOR_UZUNLUK; m += adim) liste.push(m);
+    return liste;
+  }, []);
+
   const hedefDugumu = DUGUM_SOZLUGU[hedefId];
   const sureSn = rotaVar ? Math.round(kalanMesafe / YURUME_HIZI_MS) : 0;
+  const ilerlemeYuzde = ulasildi
+    ? 100
+    : Math.max(8, Math.min(95, Math.round((1 - kalanMesafe / Math.max(KORIDOR_UZUNLUK, 1)) * 100)));
+
   const durumRozeti: { metin: string; ton: RozetTonu } = sinyalYok
     ? { metin: 'Sinyal Aranıyor', ton: 'uyari' }
     : ulasildi
       ? { metin: 'Hedefe Ulaşıldı', ton: 'basarili' }
-      : { metin: 'Konum Belirlendi', ton: 'basarili' };
+      : { metin: 'Canlı Takip Aktif', ton: 'basarili' };
+
+  const radarScale = radarAnim.interpolate({ inputRange: [0, 1], outputRange: [0.8, 2.3] });
+  const radarOpacity = radarAnim.interpolate({ inputRange: [0, 1], outputRange: [0.65, 0] });
 
   return (
     <View>
-      {/* ANA YÖNLENDİRME KARTI */}
+      {/* ÜST NAVİGASYON HUD KARTI */}
       <View style={[stil.yonKart, ulasildi && stil.yonKartUlasti]}>
-        <DurumRozeti metin={durumRozeti.metin} ton={durumRozeti.ton} />
+        <View style={stil.yonUstSatir}>
+          <DurumRozeti metin={durumRozeti.metin} ton={durumRozeti.ton} />
+          <DurumRozeti
+            metin={radyoHaritasiOlculen ? 'Saha Haritası' : 'Teorik Model'}
+            ton={radyoHaritasiOlculen ? 'basarili' : 'uyari'}
+          />
+        </View>
+
         <View style={stil.yonGovde}>
-          <Text style={stil.yonIkon}>{yonTalimati.ikon}</Text>
+          <View style={stil.yonIkonKutu}>
+            <Text style={stil.yonIkon}>{yonTalimati.ikon}</Text>
+          </View>
           <View style={{ flex: 1 }}>
             <Text style={stil.yonBaslik}>{yonTalimati.baslik}</Text>
             {yonTalimati.detay !== '' && <Text style={stil.yonDetay}>{yonTalimati.detay}</Text>}
           </View>
         </View>
+
+        {/* İlerleme Çubuğu */}
+        <View style={stil.ilerlemeZemin}>
+          <View style={[stil.ilerlemeDolgu, { width: `${ilerlemeYuzde}%` }]} />
+        </View>
       </View>
 
       {sinyalYok && (
         <View style={stil.uyariKart}>
-          <Text style={stil.uyariMetin}>Beacon sinyali algılanamıyor, son konum korunuyor.</Text>
+          <Text style={stil.uyariMetin}>⚠️ Beacon sinyali algılanamıyor, son konum korunuyor.</Text>
         </View>
       )}
 
-      {/* HEDEF SEÇİMİ */}
-      <View style={ortak.kart}>
-        <Text style={ortak.kartBaslik}>Nereye gitmek istiyorsunuz?</Text>
-        <View style={[ortak.satir, { marginTop: 12 }]}>
-          {HEDEF_KAPILAR.map((k) => {
-            const secili = k.id === hedefId;
-            return (
-              <TouchableOpacity
-                key={k.id}
-                style={[ortak.secimButon, secili && ortak.secimButonAktif]}
-                onPress={() => {
-                  setHedefId(k.id);
-                  setOtomatikYuru(false);
-                }}
-              >
-                <Text style={[ortak.secimYazi, secili && ortak.secimYaziAktif]}>{k.ad}</Text>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
-      </View>
-
-      {/* ÖZET KUTULARI */}
+      {/* ÖZET TELEMETRİ KUTULARI */}
       <View style={stil.statSatir}>
         <View style={stil.statKutu}>
           <Text style={stil.statDeger}>{rotaVar ? `${kalanMesafe.toFixed(0)} m` : '--'}</Text>
-          <Text style={stil.statEtiket}>Kalan mesafe</Text>
+          <Text style={stil.statEtiket}>Kalan Mesafe</Text>
         </View>
         <View style={stil.statKutu}>
           <Text style={stil.statDeger}>{rotaVar ? `~${sureSn} sn` : '--'}</Text>
-          <Text style={stil.statEtiket}>Tahmini süre</Text>
+          <Text style={stil.statEtiket}>Tahmini Süre</Text>
         </View>
         <View style={stil.statKutu}>
           <Text style={stil.statDeger} numberOfLines={1}>
             {hedefDugumu ? kisaAd(hedefDugumu) : '--'}
           </Text>
-          <Text style={stil.statEtiket}>Hedef</Text>
+          <Text style={stil.statEtiket}>Hedef Kapı</Text>
         </View>
       </View>
 
-      {/* KONUM HARİTASININ KAYNAĞI */}
-      <View style={stil.kaynakSatir}>
-        <DurumRozeti
-          metin={radyoHaritasiOlculen ? 'Konum haritası: ölçülen veri' : 'Konum haritası: teorik model'}
-          ton={radyoHaritasiOlculen ? 'basarili' : 'uyari'}
-        />
-      </View>
-
-      {/* KORİDOR HARİTASI */}
+      {/* İNTERAKTİF TERMİNAL KORİDOR HARİTASI */}
       <View style={ortak.kart}>
-        <Text style={ortak.kartBaslik}>Koridor haritası</Text>
-        <Text style={[ortak.kartAciklama, { marginTop: 4 }]}>
-          {KORIDOR_GENISLIK} m × {KORIDOR_UZUNLUK} m, alt kısım koridorun başlangıcıdır.
-        </Text>
+        <View style={stil.haritaBaslikSatir}>
+          <View>
+            <Text style={ortak.kartBaslik}>Terminal Kat Planı</Text>
+            <Text style={[ortak.kartAciklama, { marginTop: 2 }]}>
+              {KORIDOR_GENISLIK} m × {KORIDOR_UZUNLUK} m · Dokunarak hedef seçin
+            </Text>
+          </View>
+          <View style={stil.koordinatHap}>
+            <Text style={stil.koordinatHapYazi}>Y: {tahminiKonum.y.toFixed(1)}m</Text>
+          </View>
+        </View>
 
-        <View style={stil.haritaMerkez}>
+        <View style={stil.haritaSahne}>
+          {/* Sol Metre Cetveli */}
+          <View style={stil.cetvelSutun}>
+            {metreIsaretleri.map((m) => (
+              <View key={`m_${m}`} style={[stil.cetvelIsaret, { bottom: yAlt(m) - 7 }]}>
+                <Text style={stil.cetvelYazi}>{m}m</Text>
+                <View style={stil.cetvelCizgi} />
+              </View>
+            ))}
+          </View>
+
+          {/* Ana Koridor Krokisi */}
           <View style={stil.koridorKutu}>
-            <View style={stil.merkezCizgi} />
+            {/* Yan Güvenlik / Bekleme Alanı Dokusu (Sol ve Sağ Şerit) */}
+            <View style={stil.solSerit} />
+            <View style={stil.sagSerit} />
 
+            {/* Yatay Zemin Karo Çizgileri */}
+            {metreIsaretleri.map((m) => (
+              <View key={`grid_${m}`} style={[stil.yatayIzgara, { bottom: yAlt(m) }]} />
+            ))}
+
+            {/* Orta Yürüme Aksı (Kesikli Yol Çizgisi) */}
+            <View style={stil.merkezYol}>
+              {Array.from({ length: 12 }).map((_, idx) => (
+                <View key={`dash_${idx}`} style={stil.yolKesik} />
+              ))}
+            </View>
+
+            {/* Giriş / Çıkış Etiketleri */}
+            <View style={stil.girisBant}>
+              <Text style={stil.girisBantYazi}>▲ GİRİŞ / BAŞLANGIÇ (0m)</Text>
+            </View>
+
+            {/* Turkuaz Rota Segmentleri ve Yön Okları */}
             {rotaSegmentleri.map((seg) => (
               <View
                 key={seg.key}
-                style={[stil.rotaCizgi, { left: seg.left, bottom: seg.bottom, width: seg.width, height: seg.height }]}
-              />
+                style={[
+                  stil.rotaCizgi,
+                  { left: seg.left, bottom: seg.bottom, width: seg.width, height: seg.height },
+                ]}
+              >
+                <Text style={stil.rotaOkYazi}>{seg.yonOk}</Text>
+              </View>
             ))}
 
+            {/* Rota Ara Düğümleri */}
             {rotaYolu.map((dId) => {
               const d = DUGUM_SOZLUGU[dId];
-              if (!d) return null;
-              return <View key={`rd_${dId}`} style={[stil.rotaDurak, { left: xSol(d.x) - 4, bottom: yAlt(d.y) - 4 }]} />;
+              if (!d || d.id.startsWith('KAPI_')) return null;
+              return (
+                <View
+                  key={`rd_${dId}`}
+                  style={[stil.rotaDurak, { left: xSol(d.x) - 4, bottom: yAlt(d.y) - 4 }]}
+                />
+              );
             })}
 
+            {/* BLE Beacon Vericileri */}
             {BEACON_KOORDINATLARI.map((b, idx) => (
-              <View key={`beacon_${idx}`} style={[stil.beaconNokta, { left: xSol(b.x) - 7, bottom: yAlt(b.y) - 7 }]}>
+              <View
+                key={`beacon_${idx}`}
+                style={[stil.beaconNokta, { left: xSol(b.x) - 10, bottom: yAlt(b.y) - 10 }]}
+              >
                 <Text style={stil.beaconEtiket}>B{idx + 1}</Text>
               </View>
             ))}
 
+            {/* Sol ve Sağ Duvar Kapıları (Dokunulabilir & Girintili) */}
             {HEDEF_KAPILAR.map((k) => {
               const secili = k.id === hedefId;
+              const solDuvar = k.x <= KORIDOR_ORTA_X;
               return (
-                <View
+                <TouchableOpacity
                   key={`kapi_${k.id}`}
-                  style={[stil.kapiIsaret, secili && stil.kapiIsaretSecili, { left: xSol(k.x) - 18, bottom: yAlt(k.y) - 9 }]}
+                  activeOpacity={0.8}
+                  onPress={() => {
+                    setHedefId(k.id);
+                    setOtomatikYuru(false);
+                  }}
+                  style={[
+                    stil.kapiKart,
+                    solDuvar ? stil.kapiSol : stil.kapiSag,
+                    secili && stil.kapiKartSecili,
+                    solDuvar
+                      ? { left: -24, bottom: yAlt(k.y) - 13 }
+                      : { right: -24, bottom: yAlt(k.y) - 13 },
+                  ]}
                 >
-                  <Text style={[stil.kapiIsaretYazi, secili && stil.kapiIsaretYaziSecili]}>{kisaAd(k)}</Text>
-                </View>
+                  <Text style={[stil.kapiIkon, secili && stil.kapiYaziSecili]}>🚪</Text>
+                  <Text style={[stil.kapiYazi, secili && stil.kapiYaziSecili]} numberOfLines={1}>
+                    {kisaAd(k)}
+                  </Text>
+                </TouchableOpacity>
               );
             })}
 
+            {/* Canlı Kullanıcı Konumu + Radar Halesi */}
             <View
-              style={[stil.kullaniciNokta, { left: xSol(tahminiKonum.x) - 9, bottom: yAlt(tahminiKonum.y) - 9 }]}
-            />
+              style={[
+                stil.kullaniciKapsayici,
+                { left: xSol(tahminiKonum.x) - 16, bottom: yAlt(tahminiKonum.y) - 16 },
+              ]}
+            >
+              <Animated.View
+                style={[
+                  stil.radarHale,
+                  { transform: [{ scale: radarScale }], opacity: radarOpacity },
+                ]}
+              />
+              <View style={stil.kullaniciNokta}>
+                <Text style={stil.kullaniciYonOk}>{yonTalimati.ileriMi ? '▲' : '▼'}</Text>
+              </View>
+            </View>
           </View>
         </View>
 
+        {/* Harita Açıklama Şeridi */}
         <View style={stil.legendSatir}>
           <View style={stil.legendOge}>
             <View style={[stil.legendNokta, { backgroundColor: RENK.mavi }]} />
@@ -378,12 +486,45 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
           </View>
           <View style={stil.legendOge}>
             <View style={[stil.legendNokta, { backgroundColor: RENK.yesil }]} />
-            <Text style={stil.legendYazi}>Hedef</Text>
+            <Text style={stil.legendYazi}>Seçili Kapı</Text>
           </View>
         </View>
       </View>
 
-      {/* TEKNİK AYRINTILAR (katlanır) */}
+      {/* HEDEF KAPI SEÇİM KARTLARI */}
+      <View style={ortak.kart}>
+        <Text style={ortak.kartBaslik}>Hedef Kapı Seçimi</Text>
+        <View style={stil.kapiGrid}>
+          {HEDEF_KAPILAR.map((k) => {
+            const secili = k.id === hedefId;
+            const solMu = k.x <= KORIDOR_ORTA_X;
+            return (
+              <TouchableOpacity
+                key={k.id}
+                style={[stil.hedefSecimKart, secili && stil.hedefSecimKartAktif]}
+                onPress={() => {
+                  setHedefId(k.id);
+                  setOtomatikYuru(false);
+                }}
+              >
+                <View style={stil.hedefSecimUst}>
+                  <Text style={stil.hedefSecimIkon}>{secili ? '📍' : '🚪'}</Text>
+                  <View style={[stil.yonBadge, secili && stil.yonBadgeAktif]}>
+                    <Text style={[stil.yonBadgeYazi, secili && stil.yonBadgeYaziAktif]}>
+                      {solMu ? '◀ Sol' : 'Sağ ▶'}
+                    </Text>
+                  </View>
+                </View>
+                <Text style={[stil.hedefSecimAd, secili && stil.hedefSecimAdAktif]} numberOfLines={1}>
+                  {k.ad}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      </View>
+
+      {/* TEKNİK AYRINTILAR */}
       <View style={ortak.kart}>
         <TouchableOpacity style={ortak.gelismisTetik} onPress={() => setAyrintiAcik((a) => !a)}>
           <Text style={ortak.gelismisYazi}>Teknik ayrıntılar</Text>
@@ -393,20 +534,20 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
           <View style={{ marginTop: 8 }}>
             <Text style={ortak.etiket}>Tahmini konum</Text>
             <Text style={stil.ayrintiYazi}>
-              X: {tahminiKonum.x.toFixed(1)} m · Y: {tahminiKonum.y.toFixed(1)} m · Düğüm: {aktifDugumId}
+              X: {tahminiKonum.x.toFixed(1)} m · Y: {tahminiKonum.y.toFixed(1)} m · Aktif Düğüm: {aktifDugumId}
             </Text>
-            <Text style={[ortak.etiket, { marginTop: 12 }]}>Rota</Text>
+            <Text style={[ortak.etiket, { marginTop: 12 }]}>Dijkstra Rotası</Text>
             <Text style={stil.ayrintiYazi}>{rotaVar ? rotaYolu.join(' → ') : 'Hesaplanamadı'}</Text>
-            <Text style={[ortak.etiket, { marginTop: 12 }]}>Radyo haritası</Text>
+            <Text style={[ortak.etiket, { marginTop: 12 }]}>Radyo Haritası</Text>
             <Text style={stil.ayrintiYazi}>
               {radyoHaritasiOlculen ? 'Saha ölçümlerinden üretildi' : 'Teorik model (path-loss)'} ·{' '}
-              {(radyoHaritasi ?? ORNEK_RADYO_HARITASI).length} nokta
+              {(radyoHaritasi ?? ORNEK_RADYO_HARITASI).length} referans noktası
             </Text>
           </View>
         )}
       </View>
 
-      {/* WEB / SİMÜLASYON YÜRÜME KONTROLLERİ */}
+      {/* WEB / SİMÜLASYON KONTROLLERİ */}
       {!iosMu && (
         <View style={ortak.kart}>
           <Text style={ortak.kartBaslik}>Test modu (simülasyon)</Text>
@@ -458,21 +599,42 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
   );
 };
 
-// Ortak kart/etiket/buton stilleri Appstil.ts'ten gelir; burada yalnızca bu ekrana özel stiller var
 const stil = StyleSheet.create({
   yonKart: {
     backgroundColor: RENK.mor,
-    borderRadius: 18,
+    borderRadius: 20,
     padding: 16,
     marginBottom: 14,
     borderWidth: 1,
-    borderColor: '#8a2a6a',
+    borderColor: '#9d174d',
   },
-  yonKartUlasti: { backgroundColor: '#14532d', borderColor: '#166534' },
-  yonGovde: { flexDirection: 'row', alignItems: 'center', gap: 14, marginTop: 12 },
-  yonIkon: { fontSize: 38 },
+  yonKartUlasti: { backgroundColor: '#14532d', borderColor: '#15803d' },
+  yonUstSatir: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  yonGovde: { flexDirection: 'row', alignItems: 'center', gap: 14, marginTop: 14 },
+  yonIkonKutu: {
+    width: 54,
+    height: 54,
+    borderRadius: 16,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  yonIkon: { fontSize: 30 },
   yonBaslik: { fontSize: 18, fontWeight: '800', color: '#ffffff' },
-  yonDetay: { fontSize: 13, color: 'rgba(255,255,255,0.85)', marginTop: 3 },
+  yonDetay: { fontSize: 13, color: 'rgba(255,255,255,0.88)', marginTop: 3 },
+  ilerlemeZemin: {
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: 'rgba(255,255,255,0.2)',
+    marginTop: 14,
+    overflow: 'hidden',
+  },
+  ilerlemeDolgu: {
+    height: '100%',
+    borderRadius: 3,
+    backgroundColor: '#34d399',
+  },
+
   uyariKart: {
     backgroundColor: RENK.kirmiziZemin,
     padding: 12,
@@ -495,68 +657,256 @@ const stil = StyleSheet.create({
     alignItems: 'center',
   },
   statDeger: { fontSize: 17, fontWeight: '800', color: RENK.metin },
-  statEtiket: { fontSize: 11, fontWeight: '700', color: RENK.metinSoluk, marginTop: 3, textTransform: 'uppercase' },
+  statEtiket: { fontSize: 10, fontWeight: '700', color: RENK.metinSoluk, marginTop: 3, textTransform: 'uppercase' },
 
-  kaynakSatir: { marginBottom: 14 },
+  haritaBaslikSatir: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  koordinatHap: {
+    backgroundColor: RENK.kartUst,
+    borderWidth: 1,
+    borderColor: RENK.cizgi,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 20,
+  },
+  koordinatHapYazi: { fontSize: 11, fontWeight: '800', color: RENK.ana },
 
-  haritaMerkez: { alignItems: 'center', paddingVertical: 10 },
+  haritaSahne: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 18,
+    paddingRight: 20,
+  },
+  cetvelSutun: {
+    width: 34,
+    height: HARITA_YUKSEKLIK_PX,
+    position: 'relative',
+    marginRight: 6,
+  },
+  cetvelIsaret: {
+    position: 'absolute',
+    right: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  cetvelYazi: { fontSize: 10, fontWeight: '700', color: RENK.metinSoluk },
+  cetvelCizgi: { width: 6, height: 1.5, backgroundColor: '#475569' },
+
   koridorKutu: {
     width: HARITA_GENISLIK_PX,
     height: HARITA_YUKSEKLIK_PX,
-    backgroundColor: RENK.zeminAcik,
-    borderWidth: 2,
-    borderColor: '#334a7a',
-    borderRadius: 10,
+    backgroundColor: '#0b1324',
+    borderWidth: 2.5,
+    borderColor: '#3b5284',
+    borderRadius: 14,
     position: 'relative',
   },
-  merkezCizgi: {
+  solSerit: {
     position: 'absolute',
-    left: HARITA_GENISLIK_PX / 2 - 1,
+    left: 0,
     top: 0,
     bottom: 0,
-    width: 2,
-    backgroundColor: '#1e2d4d',
+    width: 32,
+    backgroundColor: 'rgba(30, 45, 77, 0.35)',
+    borderTopLeftRadius: 11,
+    borderBottomLeftRadius: 11,
   },
-  rotaCizgi: { position: 'absolute', backgroundColor: RENK.ana, borderRadius: 4, zIndex: 2 },
-  rotaDurak: { position: 'absolute', width: 8, height: 8, borderRadius: 4, backgroundColor: RENK.anaAcik, zIndex: 3 },
+  sagSerit: {
+    position: 'absolute',
+    right: 0,
+    top: 0,
+    bottom: 0,
+    width: 32,
+    backgroundColor: 'rgba(30, 45, 77, 0.35)',
+    borderTopRightRadius: 11,
+    borderBottomRightRadius: 11,
+  },
+  yatayIzgara: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    height: 1,
+    backgroundColor: 'rgba(148, 163, 184, 0.12)',
+  },
+  merkezYol: {
+    position: 'absolute',
+    left: HARITA_GENISLIK_PX / 2 - 1,
+    top: 8,
+    bottom: 24,
+    width: 2,
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  yolKesik: {
+    width: 2,
+    height: 10,
+    backgroundColor: 'rgba(148, 163, 184, 0.28)',
+    borderRadius: 1,
+  },
+  girisBant: {
+    position: 'absolute',
+    bottom: 3,
+    left: 16,
+    right: 16,
+    alignItems: 'center',
+  },
+  girisBantYazi: {
+    fontSize: 8,
+    fontWeight: '800',
+    color: '#64748b',
+    letterSpacing: 0.5,
+  },
+
+  rotaCizgi: {
+    position: 'absolute',
+    backgroundColor: RENK.ana,
+    borderRadius: 5,
+    zIndex: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rotaOkYazi: {
+    color: '#032b27',
+    fontSize: 8,
+    fontWeight: '900',
+  },
+  rotaDurak: {
+    position: 'absolute',
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#99f6e4',
+    borderWidth: 1.5,
+    borderColor: '#0f766e',
+    zIndex: 3,
+  },
+
   beaconNokta: {
     position: 'absolute',
-    width: 14,
-    height: 14,
-    borderRadius: 3,
-    backgroundColor: RENK.morAcik,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: 'rgba(168, 85, 247, 0.28)',
+    borderWidth: 1.5,
+    borderColor: RENK.morAcik,
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 4,
   },
-  beaconEtiket: { color: '#fff', fontSize: 7, fontWeight: '800' },
-  kapiIsaret: {
+  beaconEtiket: { color: '#f3e8ff', fontSize: 8, fontWeight: '900' },
+
+  kapiKart: {
     position: 'absolute',
-    paddingHorizontal: 5,
-    paddingVertical: 2,
-    borderRadius: 4,
-    backgroundColor: '#1e2d4d',
-    borderWidth: 1,
-    borderColor: '#334a7a',
-    zIndex: 4,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: '#1e293b',
+    borderWidth: 1.5,
+    borderColor: '#475569',
+    zIndex: 5,
+    maxWidth: 92,
   },
-  kapiIsaretSecili: { backgroundColor: RENK.yesil, borderColor: '#15803d' },
-  kapiIsaretYazi: { fontSize: 8, fontWeight: '800', color: '#e2e8f0' },
-  kapiIsaretYaziSecili: { color: '#052e16' },
-  kullaniciNokta: {
+  kapiSol: { borderLeftWidth: 3, borderLeftColor: '#38bdf8' },
+  kapiSag: { borderRightWidth: 3, borderRightColor: '#38bdf8' },
+  kapiKartSecili: {
+    backgroundColor: RENK.yesil,
+    borderColor: '#16a34a',
+    borderLeftColor: '#dcfce7',
+    borderRightColor: '#dcfce7',
+  },
+  kapiIkon: { fontSize: 10 },
+  kapiYazi: { fontSize: 9, fontWeight: '800', color: '#f1f5f9' },
+  kapiYaziSecili: { color: '#052e16' },
+
+  kullaniciKapsayici: {
     position: 'absolute',
-    width: 18,
-    height: 18,
-    borderRadius: 9,
+    width: 32,
+    height: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 7,
+  },
+  radarHale: {
+    position: 'absolute',
+    width: 24,
+    height: 24,
+    borderRadius: 12,
     backgroundColor: RENK.mavi,
-    borderWidth: 3,
-    borderColor: '#fff',
-    zIndex: 6,
   },
-  legendSatir: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 16, marginTop: 4 },
-  legendOge: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  legendNokta: { width: 10, height: 10, borderRadius: 5 },
-  legendYazi: { fontSize: 12, color: RENK.metinSoluk, fontWeight: '600' },
+  kullaniciNokta: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: RENK.mavi,
+    borderWidth: 2.5,
+    borderColor: '#ffffff',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  kullaniciYonOk: {
+    color: '#ffffff',
+    fontSize: 9,
+    fontWeight: '900',
+  },
+
+  legendSatir: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 14,
+    marginTop: 6,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: RENK.cizgi,
+  },
+  legendOge: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  legendNokta: { width: 9, height: 9, borderRadius: 4.5 },
+  legendYazi: { fontSize: 11, color: RENK.metinSoluk, fontWeight: '700' },
+
+  kapiGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 12,
+  },
+  hedefSecimKart: {
+    width: '48.5%',
+    backgroundColor: RENK.kartUst,
+    borderWidth: 1.5,
+    borderColor: RENK.cizgi,
+    borderRadius: 14,
+    padding: 12,
+  },
+  hedefSecimKartAktif: {
+    backgroundColor: 'rgba(34, 197, 94, 0.16)',
+    borderColor: RENK.yesil,
+  },
+  hedefSecimUst: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 6,
+  },
+  hedefSecimIkon: { fontSize: 18 },
+  yonBadge: {
+    backgroundColor: '#1e293b',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  yonBadgeAktif: { backgroundColor: RENK.yesil },
+  yonBadgeYazi: { fontSize: 10, fontWeight: '800', color: '#94a3b8' },
+  yonBadgeYaziAktif: { color: '#052e16' },
+  hedefSecimAd: { fontSize: 13, fontWeight: '800', color: RENK.metin },
+  hedefSecimAdAktif: { color: '#86efac' },
 
   ayrintiYazi: { fontSize: 13, color: RENK.metin, lineHeight: 19 },
 

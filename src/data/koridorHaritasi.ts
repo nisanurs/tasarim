@@ -34,27 +34,46 @@ export const MAX_RSSI = -45;
 export const KORIDOR_ORTA_X = KORIDOR_GENISLIK / 2;
 
 // ---------------------------------------------------------------------------
-// Koridor grafı: her DUGUM_ARALIK_M metrede bir merkez düğümü (x = koridor ortası)
+// Koridor grafı:
+// - D1..Dn: Koridor ortasındaki ana yürüme düğümleri (x = KORIDOR_ORTA_X)
+// - KAPI_D1..: Sol (x = 0) ve sağ (x = KORIDOR_GENISLIK) duvarlara yerleştirilen kapılar
 // ---------------------------------------------------------------------------
 export const DUGUM_SAYISI = Math.floor(KORIDOR_UZUNLUK / DUGUM_ARALIK_M) + 1;
 
-export const KORIDOR_DUGUMLERI: GrafDugumu[] = Array.from({ length: DUGUM_SAYISI }, (_, i) => {
-    const no = i + 1;
-    const y = i * DUGUM_ARALIK_M;
-    const kapi = KAPI_TANIMLARI.find((k) => k.dugumNo === no);
-    const ad = kapi ? (y === 0 ? kapi.ad : `${kapi.ad} (${y}m)`) : undefined;
-    return { id: `D${no}`, x: KORIDOR_ORTA_X, y, ad };
+const MERKEZ_DUGUMLERI: GrafDugumu[] = Array.from({ length: DUGUM_SAYISI }, (_, i) => ({
+    id: `D${i + 1}`,
+    x: KORIDOR_ORTA_X,
+    y: i * DUGUM_ARALIK_M,
+}));
+
+export const HEDEF_KAPILAR: GrafDugumu[] = KAPI_TANIMLARI.map((k, idx) => {
+    const y = (k.dugumNo - 1) * DUGUM_ARALIK_M;
+    const ad = y === 0 ? k.ad : `${k.ad} (${y}m)`;
+    const duvarX = idx % 2 === 0 ? 0 : KORIDOR_GENISLIK;
+    return {
+        id: `KAPI_D${k.dugumNo}`,
+        x: duvarX,
+        y,
+        ad,
+    };
 });
 
-// Kullanıcının hedef olarak seçebileceği kapılar
-export const HEDEF_KAPILAR = KORIDOR_DUGUMLERI.filter((d) => d.ad !== undefined);
+export const KORIDOR_DUGUMLERI: GrafDugumu[] = [...MERKEZ_DUGUMLERI, ...HEDEF_KAPILAR];
 
-// Ardışık düğümler arasındaki yürüme kenarları
-export const KORIDOR_KENARLARI: GrafKenari[] = Array.from({ length: DUGUM_SAYISI - 1 }, (_, i) => ({
+// Ardışık merkez düğümler arasındaki yürüme kenarları + kapıların merkeze bağlantıları
+const MERKEZ_KENARLARI: GrafKenari[] = Array.from({ length: DUGUM_SAYISI - 1 }, (_, i) => ({
     kaynak: `D${i + 1}`,
     hedef: `D${i + 2}`,
     mesafe: DUGUM_ARALIK_M,
 }));
+
+const KAPI_KENARLARI: GrafKenari[] = KAPI_TANIMLARI.map((k) => ({
+    kaynak: `D${k.dugumNo}`,
+    hedef: `KAPI_D${k.dugumNo}`,
+    mesafe: KORIDOR_ORTA_X,
+}));
+
+export const KORIDOR_KENARLARI: GrafKenari[] = [...MERKEZ_KENARLARI, ...KAPI_KENARLARI];
 
 // ---------------------------------------------------------------------------
 // Ölçüm noktaları
