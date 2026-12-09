@@ -10,13 +10,13 @@ import {
     RP_SATIR_ARALIK_M,
     DUGUM_ARALIK_M,
     KAPI_TANIMLARI,
+    KapiDuvari,
     TEST_NOKTALARI_KOORDINAT,
     DOGRULAMA_NOKTALARI_KOORDINAT,
     YURUME_UZUNLUK_M,
     WAYPOINT_ARALIK_M,
 } from './koridorAyari';
 
-// Ayar dosyasındaki değerler diğer dosyalara buradan sunulur (tek içe aktarma noktası)
 export {
     KORIDOR_GENISLIK,
     KORIDOR_UZUNLUK,
@@ -27,17 +27,10 @@ export {
     WAYPOINT_ARALIK_M,
 };
 
-export const MIN_RSSI = -100; // "sinyal yok" değeri
+export const MIN_RSSI = -100;
 export const MAX_RSSI = -45;
-
-// Simülasyonda ve harita çiziminde koridorun ortası
 export const KORIDOR_ORTA_X = KORIDOR_GENISLIK / 2;
 
-// ---------------------------------------------------------------------------
-// Koridor grafı:
-// - D1..Dn: Koridor ortasındaki ana yürüme düğümleri (x = KORIDOR_ORTA_X)
-// - KAPI_D1..: Sol (x = 0) ve sağ (x = KORIDOR_GENISLIK) duvarlara yerleştirilen kapılar
-// ---------------------------------------------------------------------------
 export const DUGUM_SAYISI = Math.floor(KORIDOR_UZUNLUK / DUGUM_ARALIK_M) + 1;
 
 const MERKEZ_DUGUMLERI: GrafDugumu[] = Array.from({ length: DUGUM_SAYISI }, (_, i) => ({
@@ -46,28 +39,36 @@ const MERKEZ_DUGUMLERI: GrafDugumu[] = Array.from({ length: DUGUM_SAYISI }, (_, 
     y: i * DUGUM_ARALIK_M,
 }));
 
-export const HEDEF_KAPILAR: GrafDugumu[] = KAPI_TANIMLARI.map((k, idx) => {
+const duvarKoordinatX = (duvar: KapiDuvari): number => {
+    if (duvar === 'sol') return 0;
+    if (duvar === 'sag') return KORIDOR_GENISLIK;
+    return KORIDOR_ORTA_X;
+};
+
+export const HEDEF_KAPILAR: (GrafDugumu & { duvar: KapiDuvari })[] = KAPI_TANIMLARI.map((k) => {
     const y = (k.dugumNo - 1) * DUGUM_ARALIK_M;
     const ad = y === 0 ? k.ad : `${k.ad} (${y}m)`;
-    const duvarX = idx % 2 === 0 ? 0 : KORIDOR_GENISLIK;
     return {
-        id: `KAPI_D${k.dugumNo}`,
-        x: duvarX,
+        id: k.duvar === 'orta' ? `D${k.dugumNo}` : `KAPI_D${k.dugumNo}`,
+        x: duvarKoordinatX(k.duvar),
         y,
         ad,
+        duvar: k.duvar,
     };
 });
 
-export const KORIDOR_DUGUMLERI: GrafDugumu[] = [...MERKEZ_DUGUMLERI, ...HEDEF_KAPILAR];
+export const KORIDOR_DUGUMLERI: GrafDugumu[] = [
+    ...MERKEZ_DUGUMLERI,
+    ...HEDEF_KAPILAR.filter((k) => k.duvar !== 'orta'),
+];
 
-// Ardışık merkez düğümler arasındaki yürüme kenarları + kapıların merkeze bağlantıları
 const MERKEZ_KENARLARI: GrafKenari[] = Array.from({ length: DUGUM_SAYISI - 1 }, (_, i) => ({
     kaynak: `D${i + 1}`,
     hedef: `D${i + 2}`,
     mesafe: DUGUM_ARALIK_M,
 }));
 
-const KAPI_KENARLARI: GrafKenari[] = KAPI_TANIMLARI.map((k) => ({
+const KAPI_KENARLARI: GrafKenari[] = KAPI_TANIMLARI.filter((k) => k.duvar !== 'orta').map((k) => ({
     kaynak: `D${k.dugumNo}`,
     hedef: `KAPI_D${k.dugumNo}`,
     mesafe: KORIDOR_ORTA_X,
@@ -75,15 +76,11 @@ const KAPI_KENARLARI: GrafKenari[] = KAPI_TANIMLARI.map((k) => ({
 
 export const KORIDOR_KENARLARI: GrafKenari[] = [...MERKEZ_KENARLARI, ...KAPI_KENARLARI];
 
-// ---------------------------------------------------------------------------
-// Ölçüm noktaları
-// ---------------------------------------------------------------------------
 const RP_SATIR_SAYISI = Math.floor(KORIDOR_UZUNLUK / RP_SATIR_ARALIK_M) + 1;
 export const REFERANS_SAYISI = RP_SATIR_SAYISI * RP_SUTUN_X.length;
 export const TEST_SAYISI = TEST_NOKTALARI_KOORDINAT.length;
 export const DOGRULAMA_SAYISI = DOGRULAMA_NOKTALARI_KOORDINAT.length;
 
-// Referans noktası (RP) geometrisi: sütunlar x RP_SUTUN_X, satırlar her RP_SATIR_ARALIK_M metrede bir
 export function referansKoordinati(index: number): Koordinat {
     const sutun = index % RP_SUTUN_X.length;
     const satir = Math.floor(index / RP_SUTUN_X.length);
@@ -98,7 +95,6 @@ export function dogrulamaKoordinati(index: number): Koordinat {
     return DOGRULAMA_NOKTALARI_KOORDINAT[index] ?? { x: KORIDOR_ORTA_X, y: 0 };
 }
 
-// "RP_07", "TP_03", "VP_02" gibi bir nokta id'sinin sahadaki koordinatı. Bilinmiyorsa null.
 export function noktaKoordinati(mod: string, noktaId: string): Koordinat | null {
     const no = Number(noktaId.slice(3));
     if (!Number.isInteger(no) || no < 1) return null;
@@ -108,12 +104,8 @@ export function noktaKoordinati(mod: string, noktaId: string): Koordinat | null 
     return null;
 }
 
-// ---------------------------------------------------------------------------
-// Teorik / simüle RSSI
-// ---------------------------------------------------------------------------
 const sinirla = (rssi: number) => Math.max(MIN_RSSI, Math.min(MAX_RSSI, rssi));
 
-// Gürültüsüz teorik RSSI (log-distance path loss: RSSI = -58 - 22 * log10(d))
 export function teorikRssiVektoru(x: number, y: number): number[] {
     return BEACON_KOORDINATLARI.map((b) => {
         const d = Math.max(1, Math.hypot(b.x - x, b.y - y));
@@ -121,7 +113,6 @@ export function teorikRssiVektoru(x: number, y: number): number[] {
     });
 }
 
-// Gauss gürültülü simüle RSSI (yalnızca iOS dışı simülasyonda kullanılır)
 export function simuleRssiVektoru(x: number, y: number, sigma = 2): number[] {
     return teorikRssiVektoru(x, y).map((r) => {
         const u1 = Math.random() || 1e-9;
@@ -131,8 +122,6 @@ export function simuleRssiVektoru(x: number, y: number, sigma = 2): number[] {
     });
 }
 
-// Teorik (yer tutucu) radyo haritası. Tüm referans noktaları ölçülünce uygulama
-// otomatik olarak olcumlerdenRadyoHaritasi() ile üretilen gerçek haritaya geçer.
 export const ORNEK_RADYO_HARITASI: ReferansNoktasi[] = Array.from({ length: REFERANS_SAYISI }, (_, i) => {
     const { x, y } = referansKoordinati(i);
     return {
@@ -143,11 +132,6 @@ export const ORNEK_RADYO_HARITASI: ReferansNoktasi[] = Array.from({ length: REFE
     };
 });
 
-// ---------------------------------------------------------------------------
-// Saha ölçümlerinden (REFERANS modu satırları) gerçek radyo haritası üretir.
-// - 4 yön x 30 örnek birlikte ortalanır.
-// - "Sinyal yok" (-100) örnekleri ortalamayı çarpıtmamak için dışarıda bırakılır.
-// ---------------------------------------------------------------------------
 export function olcumlerdenRadyoHaritasi(
     satirlar: { mod: string; noktaId: string; rssi: Record<string, number> }[]
 ): ReferansNoktasi[] {
@@ -183,9 +167,6 @@ export function olcumlerdenRadyoHaritasi(
         });
 }
 
-// ---------------------------------------------------------------------------
-// Ayar doğrulama: yanlış girilmiş değerleri uyarı olarak üretir (uygulamayı durdurmaz)
-// ---------------------------------------------------------------------------
 function ayariDogrula(): string[] {
     const uyarilar: string[] = [];
 

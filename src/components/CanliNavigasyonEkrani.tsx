@@ -28,8 +28,12 @@ interface Props {
 
 const HARITA_GENISLIK_PX = 216;
 const HARITA_YUKSEKLIK_PX = Math.min(460, Math.round((HARITA_GENISLIK_PX * KORIDOR_UZUNLUK) / KORIDOR_GENISLIK));
-const KONUM_YUMUSATMA = 0.5;
-const SNAP_HISTEREZ_M = 0.75;
+
+// Daha hızlı tepki ve zıplama engelleme ayarları
+const KONUM_YUMUSATMA = 0.72;
+const MAKS_ADIM_M = 1.6; // Tek güncellemede maksimum konum değişimi (zıplamayı keser)
+const SNAP_HISTEREZ_M = 0.55;
+const DIS_ALAN_ESIGI_DBM = -84; // Tüm beaconlar bundan zayıfsa kullanıcı harita dışındadır
 const YURUME_HIZI_MS = 1.2;
 const SIM_ADIM_M = 3;
 const SIM_TIK_MS = 500;
@@ -43,6 +47,7 @@ const YURUME_DUGUMLERI = KORIDOR_DUGUMLERI.filter((d) => !d.id.startsWith('KAPI_
 const xSol = (x: number) => (x / KORIDOR_GENISLIK) * HARITA_GENISLIK_PX;
 const yAlt = (y: number) => (y / KORIDOR_UZUNLUK) * HARITA_YUKSEKLIK_PX;
 const kisaAd = (d: GrafDugumu) => (d.ad ?? d.id).split(' (')[0];
+const sinirlaAralik = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
 
 export const CanliNavigasyonEkrani: React.FC<Props> = ({
   canliRssiMap,
@@ -53,23 +58,25 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
   const iosMu = Platform.OS === 'ios';
 
   const [simuleY, setSimuleY] = useState<number>(0);
+  const [simuleX, setSimuleX] = useState<number>(KORIDOR_ORTA_X);
   const simuleYRef = useRef<number>(0);
+  const simuleXRef = useRef<number>(KORIDOR_ORTA_X);
   const [otomatikYuru, setOtomatikYuru] = useState<boolean>(false);
 
   const [hedefId, setHedefId] = useState<string>(HEDEF_KAPILAR[1]?.id ?? HEDEF_KAPILAR[0]?.id ?? 'D1');
   const [tahminiKonum, setTahminiKonum] = useState<{ x: number; y: number }>({ x: KORIDOR_ORTA_X, y: 0 });
   const [aktifDugumId, setAktifDugumId] = useState<string>('D1');
   const [sinyalYok, setSinyalYok] = useState<boolean>(false);
+  const [alanDisi, setAlanDisi] = useState<boolean>(false);
   const [ayrintiAcik, setAyrintiAcik] = useState<boolean>(false);
 
-  // Canlı radar halesi animasyonu
   const radarAnim = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(radarAnim, {
           toValue: 1,
-          duration: 1500,
+          duration: 1400,
           easing: Easing.out(Easing.ease),
           useNativeDriver: true,
         }),
@@ -84,8 +91,9 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
     return () => loop.stop();
   }, [radarAnim]);
 
+  // Q=0.45, R=2.2 -> Gecikmeyi azaltır, hızlı tepki verir
   const kalmanFiltreleriRef = useRef<KalmanFiltresi1B[]>(
-    Array.from({ length: BEACON_SAYISI }, () => new KalmanFiltresi1B(0.1, 4))
+    Array.from({ length: BEACON_SAYISI }, () => new KalmanFiltresi1B(0.45, 2.2))
   );
   const oncekiKonumRef = useRef<{ x: number; y: number }>({ x: KORIDOR_ORTA_X, y: 0 });
   const aktifDugumRef = useRef<string>('D1');
@@ -95,8 +103,10 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
     radyoHaritasiRef.current = radyoHaritasi ?? ORNEK_RADYO_HARITASI;
   }, [radyoHaritasi]);
 
-  const simuleYAyarla = useCallback((y: number) => {
+  const simuleKonumAyarla = useCallback((x: number, y: number) => {
+    simuleXRef.current = x;
     simuleYRef.current = y;
+    setSimuleX(x);
     setSimuleY(y);
   }, []);
 
@@ -113,17 +123,42 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
       return kalmanFiltreleriRef.current[i].guncelle(r);
     });
 
-    const hamKonum = wknnKonumBul(filtreliVektor, radyoHaritasiRef.current, 3);
+    // Tüm geçerli sinyaller çok zayıfsa kullanıcı harita koridorundan çıkmıştır
+    const gecerliSinyaller = filtreliVektor.filter((r) => r > MIN_RSSI);
+    const enGucluRssi = gecerliSinyaller.length > 0 ? Math.max(...gecerliSinyaller) : MIN_RSSI;
+    setAlanDisi(enGucluRssi < DIS_ALAN_ESIGI_DBM);
+
+    // K=2 optime WKNN ile Y ekseni kestirimi
+    const hamKonum = wknnKonumBul(filtreliVektor, radyoHaritasiRef.current, 2);
     if (!hamKonum) return;
 
+    // Sağa-sola (X ekseni) kestirimi: Sol beaconlar (B1, B3) vs Sağ beacon (B2) RSSI farkı
+    let hedefX = hamKonum.x;
+    const solDegerler = [filtreliVektor[0], filtreliVektor[2]].filter((v) => v !== undefined && v > MIN_RSSI);
+    const sagDeger = filtreliVektor[1];
+    if (solDegerler.length > 0 && sagDeger !== undefined && sagDeger > MIN_RSSI) {
+      const solMaks = Math.max(...solDegerler);
+      const yatayFark = sagDeger - solMaks; // pozitifse sağa yakın, negatifse sola yakın
+      hedefX = sinirlaAralik(KORIDOR_ORTA_X + yatayFark * 0.14, 0.35, KORIDOR_GENISLIK - 0.35);
+    }
+
+    const hedefY = sinirlaAralik(hamKonum.y, 0, KORIDOR_UZUNLUK);
+
+    // Zıplama önleyici hız sınırı + hızlı EMA
     const onceki = oncekiKonumRef.current;
+    const hamAdimX = hedefX - onceki.x;
+    const hamAdimY = hedefY - onceki.y;
+    const adimMesafe = Math.hypot(hamAdimX, hamAdimY);
+    const olcek = adimMesafe > MAKS_ADIM_M ? MAKS_ADIM_M / adimMesafe : 1;
+
     const yumusakKonum = {
-      x: onceki.x + KONUM_YUMUSATMA * (hamKonum.x - onceki.x),
-      y: onceki.y + KONUM_YUMUSATMA * (hamKonum.y - onceki.y),
+      x: sinirlaAralik(onceki.x + KONUM_YUMUSATMA * hamAdimX * olcek, 0.3, KORIDOR_GENISLIK - 0.3),
+      y: sinirlaAralik(onceki.y + KONUM_YUMUSATMA * hamAdimY * olcek, 0, KORIDOR_UZUNLUK),
     };
     oncekiKonumRef.current = yumusakKonum;
     setTahminiKonum(yumusakKonum);
 
+    // Snap-to-Graph (yürüme düğümleri)
     let enYakin = YURUME_DUGUMLERI[0];
     let enKisaMesafe = Infinity;
     for (const d of YURUME_DUGUMLERI) {
@@ -160,7 +195,7 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
     if (iosMu || !aktif) return;
     setSinyalYok(false);
     const timer = setInterval(() => {
-      konumuIsle(simuleRssiVektoru(KORIDOR_ORTA_X, simuleYRef.current));
+      konumuIsle(simuleRssiVektoru(simuleXRef.current, simuleYRef.current, 1.2));
     }, SIM_TIK_MS);
     return () => clearInterval(timer);
   }, [iosMu, aktif, konumuIsle]);
@@ -171,18 +206,22 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
     if (!hedefDugum) return;
 
     const timer = setInterval(() => {
-      const mevcut = simuleYRef.current;
-      const fark = hedefDugum.y - mevcut;
-      if (Math.abs(fark) <= 0.6) {
-        simuleYAyarla(hedefDugum.y);
+      const mevcutY = simuleYRef.current;
+      const mevcutX = simuleXRef.current;
+      const farkY = hedefDugum.y - mevcutY;
+      const farkX = hedefDugum.x - mevcutX;
+      if (Math.hypot(farkX, farkY) <= 0.6) {
+        simuleKonumAyarla(hedefDugum.x, hedefDugum.y);
         setOtomatikYuru(false);
         return;
       }
-      simuleYAyarla(Number((mevcut + Math.sign(fark) * 1.2).toFixed(2)));
+      const yeniY = Math.abs(farkY) > 0.4 ? mevcutY + Math.sign(farkY) * 1.2 : hedefDugum.y;
+      const yeniX = Math.abs(farkY) <= 0.5 ? mevcutX + Math.sign(farkX) * 0.6 : KORIDOR_ORTA_X;
+      simuleKonumAyarla(Number(yeniX.toFixed(2)), Number(yeniY.toFixed(2)));
     }, SIM_TIK_MS);
 
     return () => clearInterval(timer);
-  }, [iosMu, otomatikYuru, hedefId, simuleYAyarla]);
+  }, [iosMu, otomatikYuru, hedefId, simuleKonumAyarla]);
 
   const rota = useMemo(
     () => dijkstraRotaBul(aktifDugumId, hedefId, KORIDOR_DUGUMLERI, KORIDOR_KENARLARI),
@@ -193,18 +232,32 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
   const rotaVar = rotaYolu.length > 0 && Number.isFinite(kalanMesafe);
 
   const hedefMerkezId = hedefId.replace('KAPI_', '');
-  const ulasildi = aktifDugumId === hedefMerkezId || aktifDugumId === hedefId;
+  const ulasildi = !alanDisi && (aktifDugumId === hedefMerkezId || aktifDugumId === hedefId);
 
   const yonTalimati = useMemo(() => {
     const hedef = DUGUM_SOZLUGU[hedefId];
     if (!hedef) return { ikon: '🧭', baslik: 'Hedef seçin', detay: '', ileriMi: true };
 
     const kapiAdi = hedef.ad ?? hedefId;
-    const yonTaraf = hedef.x < KORIDOR_ORTA_X ? 'solunuzda' : 'sağınızda';
+
+    if (alanDisi) {
+      return {
+        ikon: '🚧',
+        baslik: 'Harita alanı dışındasınız',
+        detay: 'Koridor sınırına (0–9 m) dönün.',
+        ileriMi: false,
+      };
+    }
 
     if (ulasildi) {
+      const yonTaraf =
+        hedef.x < KORIDOR_ORTA_X - 0.3
+          ? 'solunuzda'
+          : hedef.x > KORIDOR_ORTA_X + 0.3
+            ? 'sağınızda'
+            : 'önünüzde';
       return {
-        ikon: hedef.x < KORIDOR_ORTA_X ? '⬅️' : '➡️',
+        ikon: hedef.x < KORIDOR_ORTA_X - 0.3 ? '⬅️' : hedef.x > KORIDOR_ORTA_X + 0.3 ? '➡️' : '🎉',
         baslik: 'Hedefe ulaştınız!',
         detay: `${kapiAdi} kapısı hemen ${yonTaraf}.`,
         ileriMi: true,
@@ -225,9 +278,8 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
       detay: `${kapiAdi} noktasına ${kalanMesafe.toFixed(0)} m (~${sureSn} sn)`,
       ileriMi,
     };
-  }, [hedefId, aktifDugumId, ulasildi, rotaVar, rotaYolu, kalanMesafe]);
+  }, [hedefId, aktifDugumId, ulasildi, alanDisi, rotaVar, rotaYolu, kalanMesafe]);
 
-  // Haritada çizilecek rota segmentleri (yön oklarıyla birlikte)
   const rotaSegmentleri = useMemo(() => {
     const segmentler: Array<{
       key: string;
@@ -235,7 +287,6 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
       bottom: number;
       width: number;
       height: number;
-      yatay: boolean;
       yonOk: string;
     }> = [];
     for (let i = 0; i < rotaYolu.length - 1; i++) {
@@ -256,18 +307,15 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
         bottom: Math.min(y1, y2) - 4,
         width: Math.max(8, Math.abs(x2 - x1) + 8),
         height: Math.max(8, Math.abs(y2 - y1) + 8),
-        yatay,
         yonOk,
       });
     }
     return segmentler;
   }, [rotaYolu]);
 
-  // Metre cetveli işaretleri (0m, 3m, 6m, 9m)
   const metreIsaretleri = useMemo(() => {
-    const adim = 3;
     const liste: number[] = [];
-    for (let m = 0; m <= KORIDOR_UZUNLUK; m += adim) liste.push(m);
+    for (let m = 0; m <= KORIDOR_UZUNLUK; m += 3) liste.push(m);
     return liste;
   }, []);
 
@@ -279,17 +327,19 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
 
   const durumRozeti: { metin: string; ton: RozetTonu } = sinyalYok
     ? { metin: 'Sinyal Aranıyor', ton: 'uyari' }
-    : ulasildi
-      ? { metin: 'Hedefe Ulaşıldı', ton: 'basarili' }
-      : { metin: 'Canlı Takip Aktif', ton: 'basarili' };
+    : alanDisi
+      ? { metin: 'Alan Dışı', ton: 'uyari' }
+      : ulasildi
+        ? { metin: 'Hedefe Ulaşıldı', ton: 'basarili' }
+        : { metin: 'Canlı Takip Aktif', ton: 'basarili' };
 
-  const radarScale = radarAnim.interpolate({ inputRange: [0, 1], outputRange: [0.8, 2.3] });
+  const radarScale = radarAnim.interpolate({ inputRange: [0, 1], outputRange: [0.8, 2.2] });
   const radarOpacity = radarAnim.interpolate({ inputRange: [0, 1], outputRange: [0.65, 0] });
 
   return (
     <View>
       {/* ÜST NAVİGASYON HUD KARTI */}
-      <View style={[stil.yonKart, ulasildi && stil.yonKartUlasti]}>
+      <View style={[stil.yonKart, ulasildi && stil.yonKartUlasti, alanDisi && stil.yonKartUyari]}>
         <View style={stil.yonUstSatir}>
           <DurumRozeti metin={durumRozeti.metin} ton={durumRozeti.ton} />
           <DurumRozeti
@@ -308,7 +358,6 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
           </View>
         </View>
 
-        {/* İlerleme Çubuğu */}
         <View style={stil.ilerlemeZemin}>
           <View style={[stil.ilerlemeDolgu, { width: `${ilerlemeYuzde}%` }]} />
         </View>
@@ -323,11 +372,11 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
       {/* ÖZET TELEMETRİ KUTULARI */}
       <View style={stil.statSatir}>
         <View style={stil.statKutu}>
-          <Text style={stil.statDeger}>{rotaVar ? `${kalanMesafe.toFixed(0)} m` : '--'}</Text>
+          <Text style={stil.statDeger}>{rotaVar && !alanDisi ? `${kalanMesafe.toFixed(0)} m` : '--'}</Text>
           <Text style={stil.statEtiket}>Kalan Mesafe</Text>
         </View>
         <View style={stil.statKutu}>
-          <Text style={stil.statDeger}>{rotaVar ? `~${sureSn} sn` : '--'}</Text>
+          <Text style={stil.statDeger}>{rotaVar && !alanDisi ? `~${sureSn} sn` : '--'}</Text>
           <Text style={stil.statEtiket}>Tahmini Süre</Text>
         </View>
         <View style={stil.statKutu}>
@@ -344,11 +393,13 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
           <View>
             <Text style={ortak.kartBaslik}>Terminal Kat Planı</Text>
             <Text style={[ortak.kartAciklama, { marginTop: 2 }]}>
-              {KORIDOR_GENISLIK} m × {KORIDOR_UZUNLUK} m · Dokunarak hedef seçin
+              {KORIDOR_GENISLIK} m × {KORIDOR_UZUNLUK} m · Kapıya dokunarak seçin
             </Text>
           </View>
           <View style={stil.koordinatHap}>
-            <Text style={stil.koordinatHapYazi}>Y: {tahminiKonum.y.toFixed(1)}m</Text>
+            <Text style={stil.koordinatHapYazi}>
+              X:{tahminiKonum.x.toFixed(1)} Y:{tahminiKonum.y.toFixed(1)}m
+            </Text>
           </View>
         </View>
 
@@ -365,51 +416,46 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
 
           {/* Ana Koridor Krokisi */}
           <View style={stil.koridorKutu}>
-            {/* Yan Güvenlik / Bekleme Alanı Dokusu (Sol ve Sağ Şerit) */}
             <View style={stil.solSerit} />
             <View style={stil.sagSerit} />
 
-            {/* Yatay Zemin Karo Çizgileri */}
             {metreIsaretleri.map((m) => (
               <View key={`grid_${m}`} style={[stil.yatayIzgara, { bottom: yAlt(m) }]} />
             ))}
 
-            {/* Orta Yürüme Aksı (Kesikli Yol Çizgisi) */}
+            {/* Orta Yürüme Aksı */}
             <View style={stil.merkezYol}>
               {Array.from({ length: 12 }).map((_, idx) => (
                 <View key={`dash_${idx}`} style={stil.yolKesik} />
               ))}
             </View>
 
-            {/* Giriş / Çıkış Etiketleri */}
-            <View style={stil.girisBant}>
-              <Text style={stil.girisBantYazi}>▲ GİRİŞ / BAŞLANGIÇ (0m)</Text>
-            </View>
-
-            {/* Turkuaz Rota Segmentleri ve Yön Okları */}
-            {rotaSegmentleri.map((seg) => (
-              <View
-                key={seg.key}
-                style={[
-                  stil.rotaCizgi,
-                  { left: seg.left, bottom: seg.bottom, width: seg.width, height: seg.height },
-                ]}
-              >
-                <Text style={stil.rotaOkYazi}>{seg.yonOk}</Text>
-              </View>
-            ))}
+            {/* Turkuaz Rota Segmentleri */}
+            {!alanDisi &&
+              rotaSegmentleri.map((seg) => (
+                <View
+                  key={seg.key}
+                  style={[
+                    stil.rotaCizgi,
+                    { left: seg.left, bottom: seg.bottom, width: seg.width, height: seg.height },
+                  ]}
+                >
+                  <Text style={stil.rotaOkYazi}>{seg.yonOk}</Text>
+                </View>
+              ))}
 
             {/* Rota Ara Düğümleri */}
-            {rotaYolu.map((dId) => {
-              const d = DUGUM_SOZLUGU[dId];
-              if (!d || d.id.startsWith('KAPI_')) return null;
-              return (
-                <View
-                  key={`rd_${dId}`}
-                  style={[stil.rotaDurak, { left: xSol(d.x) - 4, bottom: yAlt(d.y) - 4 }]}
-                />
-              );
-            })}
+            {!alanDisi &&
+              rotaYolu.map((dId) => {
+                const d = DUGUM_SOZLUGU[dId];
+                if (!d || d.id.startsWith('KAPI_')) return null;
+                return (
+                  <View
+                    key={`rd_${dId}`}
+                    style={[stil.rotaDurak, { left: xSol(d.x) - 4, bottom: yAlt(d.y) - 4 }]}
+                  />
+                );
+              })}
 
             {/* BLE Beacon Vericileri */}
             {BEACON_KOORDINATLARI.map((b, idx) => (
@@ -421,10 +467,11 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
               </View>
             ))}
 
-            {/* Sol ve Sağ Duvar Kapıları (Dokunulabilir & Girintili) */}
+            {/* Kapılar: Ana Giriş alt ortada, K1 solda, K2 sağda, K3 solda */}
             {HEDEF_KAPILAR.map((k) => {
               const secili = k.id === hedefId;
-              const solDuvar = k.x <= KORIDOR_ORTA_X;
+              const ortaMi = k.duvar === 'orta';
+              const solDuvar = k.duvar === 'sol';
               return (
                 <TouchableOpacity
                   key={`kapi_${k.id}`}
@@ -435,11 +482,13 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
                   }}
                   style={[
                     stil.kapiKart,
-                    solDuvar ? stil.kapiSol : stil.kapiSag,
+                    ortaMi ? stil.kapiOrta : solDuvar ? stil.kapiSol : stil.kapiSag,
                     secili && stil.kapiKartSecili,
-                    solDuvar
-                      ? { left: -24, bottom: yAlt(k.y) - 13 }
-                      : { right: -24, bottom: yAlt(k.y) - 13 },
+                    ortaMi
+                      ? { left: HARITA_GENISLIK_PX / 2 - 42, bottom: -13 }
+                      : solDuvar
+                        ? { left: -24, bottom: yAlt(k.y) - 13 }
+                        : { right: -24, bottom: yAlt(k.y) - 13 },
                   ]}
                 >
                   <Text style={[stil.kapiIkon, secili && stil.kapiYaziSecili]}>🚪</Text>
@@ -450,7 +499,7 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
               );
             })}
 
-            {/* Canlı Kullanıcı Konumu + Radar Halesi */}
+            {/* Canlı Kullanıcı Konumu */}
             <View
               style={[
                 stil.kullaniciKapsayici,
@@ -463,14 +512,13 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
                   { transform: [{ scale: radarScale }], opacity: radarOpacity },
                 ]}
               />
-              <View style={stil.kullaniciNokta}>
+              <View style={[stil.kullaniciNokta, alanDisi && { backgroundColor: '#f59e0b' }]}>
                 <Text style={stil.kullaniciYonOk}>{yonTalimati.ileriMi ? '▲' : '▼'}</Text>
               </View>
             </View>
           </View>
         </View>
 
-        {/* Harita Açıklama Şeridi */}
         <View style={stil.legendSatir}>
           <View style={stil.legendOge}>
             <View style={[stil.legendNokta, { backgroundColor: RENK.mavi }]} />
@@ -497,7 +545,7 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
         <View style={stil.kapiGrid}>
           {HEDEF_KAPILAR.map((k) => {
             const secili = k.id === hedefId;
-            const solMu = k.x <= KORIDOR_ORTA_X;
+            const yonMetin = k.duvar === 'orta' ? '⬇ Giriş' : k.duvar === 'sol' ? '◀ Sol' : 'Sağ ▶';
             return (
               <TouchableOpacity
                 key={k.id}
@@ -510,9 +558,7 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
                 <View style={stil.hedefSecimUst}>
                   <Text style={stil.hedefSecimIkon}>{secili ? '📍' : '🚪'}</Text>
                   <View style={[stil.yonBadge, secili && stil.yonBadgeAktif]}>
-                    <Text style={[stil.yonBadgeYazi, secili && stil.yonBadgeYaziAktif]}>
-                      {solMu ? '◀ Sol' : 'Sağ ▶'}
-                    </Text>
+                    <Text style={[stil.yonBadgeYazi, secili && stil.yonBadgeYaziAktif]}>{yonMetin}</Text>
                   </View>
                 </View>
                 <Text style={[stil.hedefSecimAd, secili && stil.hedefSecimAdAktif]} numberOfLines={1}>
@@ -552,26 +598,62 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
         <View style={ortak.kart}>
           <Text style={ortak.kartBaslik}>Test modu (simülasyon)</Text>
           <Text style={[ortak.kartAciklama, { marginTop: 4, marginBottom: 12 }]}>
-            Gerçek beacon olmadan yürüyüşü deneyin. Şu anki konum: {simuleY.toFixed(1)} m
+            Konum: X={simuleX.toFixed(1)}m, Y={simuleY.toFixed(1)}m
           </Text>
           <View style={stil.simSatir}>
             <TouchableOpacity
               style={stil.simButon}
               onPress={() => {
                 setOtomatikYuru(false);
-                simuleYAyarla(Math.max(0, Number((simuleYRef.current - SIM_ADIM_M).toFixed(1))));
+                simuleKonumAyarla(
+                  simuleXRef.current,
+                  Math.max(0, Number((simuleYRef.current - SIM_ADIM_M).toFixed(1)))
+                );
               }}
             >
-              <Text style={stil.simButonYazi}>⬇ Geri (-{SIM_ADIM_M} m)</Text>
+              <Text style={stil.simButonYazi}>⬇ Geri (-{SIM_ADIM_M}m)</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={stil.simButon}
               onPress={() => {
                 setOtomatikYuru(false);
-                simuleYAyarla(Math.min(KORIDOR_UZUNLUK, Number((simuleYRef.current + SIM_ADIM_M).toFixed(1))));
+                simuleKonumAyarla(
+                  simuleXRef.current,
+                  Math.min(KORIDOR_UZUNLUK, Number((simuleYRef.current + SIM_ADIM_M).toFixed(1)))
+                );
               }}
             >
-              <Text style={stil.simButonYazi}>⬆ İleri (+{SIM_ADIM_M} m)</Text>
+              <Text style={stil.simButonYazi}>⬆ İleri (+{SIM_ADIM_M}m)</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={stil.simSatir}>
+            <TouchableOpacity
+              style={stil.simButon}
+              onPress={() => {
+                setOtomatikYuru(false);
+                simuleKonumAyarla(0.4, simuleYRef.current);
+              }}
+            >
+              <Text style={stil.simButonYazi}>⬅ Sol Duvar</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={stil.simButon}
+              onPress={() => {
+                setOtomatikYuru(false);
+                simuleKonumAyarla(KORIDOR_ORTA_X, simuleYRef.current);
+              }}
+            >
+              <Text style={stil.simButonYazi}>⏺ Orta</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={stil.simButon}
+              onPress={() => {
+                setOtomatikYuru(false);
+                simuleKonumAyarla(KORIDOR_GENISLIK - 0.4, simuleYRef.current);
+              }}
+            >
+              <Text style={stil.simButonYazi}>➡ Sağ Duvar</Text>
             </TouchableOpacity>
           </View>
 
@@ -588,10 +670,10 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
             style={stil.sifirlaButon}
             onPress={() => {
               setOtomatikYuru(false);
-              simuleYAyarla(0);
+              simuleKonumAyarla(KORIDOR_ORTA_X, 0);
             }}
           >
-            <Text style={stil.sifirlaYazi}>↺ Başlangıca (0 m) Dön</Text>
+            <Text style={stil.sifirlaYazi}>↺ Ana Girişe (0 m) Dön</Text>
           </TouchableOpacity>
         </View>
       )}
@@ -609,6 +691,7 @@ const stil = StyleSheet.create({
     borderColor: '#9d174d',
   },
   yonKartUlasti: { backgroundColor: '#14532d', borderColor: '#15803d' },
+  yonKartUyari: { backgroundColor: '#78350f', borderColor: '#b45309' },
   yonUstSatir: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   yonGovde: { flexDirection: 'row', alignItems: 'center', gap: 14, marginTop: 14 },
   yonIkonKutu: {
@@ -678,7 +761,7 @@ const stil = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 18,
+    paddingVertical: 22,
     paddingRight: 20,
   },
   cetvelSutun: {
@@ -748,19 +831,6 @@ const stil = StyleSheet.create({
     backgroundColor: 'rgba(148, 163, 184, 0.28)',
     borderRadius: 1,
   },
-  girisBant: {
-    position: 'absolute',
-    bottom: 3,
-    left: 16,
-    right: 16,
-    alignItems: 'center',
-  },
-  girisBantYazi: {
-    fontSize: 8,
-    fontWeight: '800',
-    color: '#64748b',
-    letterSpacing: 0.5,
-  },
 
   rotaCizgi: {
     position: 'absolute',
@@ -812,15 +882,17 @@ const stil = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: '#475569',
     zIndex: 5,
-    maxWidth: 92,
+    maxWidth: 94,
   },
   kapiSol: { borderLeftWidth: 3, borderLeftColor: '#38bdf8' },
   kapiSag: { borderRightWidth: 3, borderRightColor: '#38bdf8' },
+  kapiOrta: { borderBottomWidth: 3, borderBottomColor: '#38bdf8' },
   kapiKartSecili: {
     backgroundColor: RENK.yesil,
     borderColor: '#16a34a',
     borderLeftColor: '#dcfce7',
     borderRightColor: '#dcfce7',
+    borderBottomColor: '#dcfce7',
   },
   kapiIkon: { fontSize: 10 },
   kapiYazi: { fontSize: 9, fontWeight: '800', color: '#f1f5f9' },
@@ -862,7 +934,7 @@ const stil = StyleSheet.create({
     flexWrap: 'wrap',
     justifyContent: 'center',
     gap: 14,
-    marginTop: 6,
+    marginTop: 8,
     paddingTop: 10,
     borderTopWidth: 1,
     borderTopColor: RENK.cizgi,
