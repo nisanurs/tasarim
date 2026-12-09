@@ -29,11 +29,14 @@ interface Props {
 const HARITA_GENISLIK_PX = 216;
 const HARITA_YUKSEKLIK_PX = Math.min(460, Math.round((HARITA_GENISLIK_PX * KORIDOR_UZUNLUK) / KORIDOR_GENISLIK));
 
-// Daha hızlı tepki ve zıplama engelleme ayarları
-const KONUM_YUMUSATMA = 0.72;
-const MAKS_ADIM_M = 1.6; // Tek güncellemede maksimum konum değişimi (zıplamayı keser)
-const SNAP_HISTEREZ_M = 0.55;
-const DIS_ALAN_ESIGI_DBM = -84; // Tüm beaconlar bundan zayıfsa kullanıcı harita dışındadır
+// Sabit zaman adımlı hareket ve zıplama engelleme sabitleri
+const KONUM_GUNCELLEME_MS = 1000; // İkon konumu saniyede 1 kez, o saniyenin ortalamasıyla güncellenir
+const MAKS_ADIM_M = 0.85;         // 1 saniyede en fazla 0.85 m hareket edebilir (ışınlanma imkansız)
+const KONUM_YUMUSATMA = 0.45;     // Hedefe doğru yumuşak yaklaşma oranı
+const YATAY_YUMUSATMA = 0.25;     // Sağa/sola kayma daha sakin
+const OLUM_BOLGE_M = 0.25;        // 25 cm altındaki gürültü titremelerinde ikon hiç kıpırdamaz
+const SNAP_HISTEREZ_M = 0.70;
+const DIS_ALAN_ESIGI_DBM = -85;
 const YURUME_HIZI_MS = 1.2;
 const SIM_ADIM_M = 3;
 const SIM_TIK_MS = 500;
@@ -48,6 +51,12 @@ const xSol = (x: number) => (x / KORIDOR_GENISLIK) * HARITA_GENISLIK_PX;
 const yAlt = (y: number) => (y / KORIDOR_UZUNLUK) * HARITA_YUKSEKLIK_PX;
 const kisaAd = (d: GrafDugumu) => (d.ad ?? d.id).split(' (')[0];
 const sinirlaAralik = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+
+const medyanHesapla = (dizi: number[]): number => {
+  const sirali = [...dizi].sort((a, b) => a - b);
+  const orta = Math.floor(sirali.length / 2);
+  return sirali.length % 2 !== 0 ? sirali[orta] : (sirali[orta - 1] + sirali[orta]) / 2;
+};
 
 export const CanliNavigasyonEkrani: React.FC<Props> = ({
   canliRssiMap,
@@ -70,6 +79,10 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
   const [alanDisi, setAlanDisi] = useState<boolean>(false);
   const [ayrintiAcik, setAyrintiAcik] = useState<boolean>(false);
 
+  // İkonun harita üzerindeki piksel koordinatlarını animasyonla kaydır (zıplamayı görsel olarak da yok eder)
+  const ikonLeftAnim = useRef(new Animated.Value(xSol(KORIDOR_ORTA_X) - 16)).current;
+  const ikonBottomAnim = useRef(new Animated.Value(yAlt(0) - 16)).current;
+
   const radarAnim = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     const loop = Animated.loop(
@@ -91,9 +104,11 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
     return () => loop.stop();
   }, [radarAnim]);
 
-  // Q=0.45, R=2.2 -> Gecikmeyi azaltır, hızlı tepki verir
+  // 1 saniyelik pencere içinde gelen tüm RSSI okumalarını biriktiren havuz
+  const saniyeHavuzuRef = useRef<number[][]>(Array.from({ length: BEACON_SAYISI }, () => []));
+  const sonRssiMapRef = useRef<Record<string, number>>({});
   const kalmanFiltreleriRef = useRef<KalmanFiltresi1B[]>(
-    Array.from({ length: BEACON_SAYISI }, () => new KalmanFiltresi1B(0.45, 2.2))
+    Array.from({ length: BEACON_SAYISI }, () => new KalmanFiltresi1B(0.2, 4.0))
   );
   const oncekiKonumRef = useRef<{ x: number; y: number }>({ x: KORIDOR_ORTA_X, y: 0 });
   const aktifDugumRef = useRef<string>('D1');
@@ -111,91 +126,146 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
   }, []);
 
   useEffect(() => {
-    if (aktif) kalmanFiltreleriRef.current.forEach((f) => f.sifirla());
+    if (aktif) {
+      kalmanFiltreleriRef.current.forEach((f) => f.sifirla());
+      saniyeHavuzuRef.current = Array.from({ length: BEACON_SAYISI }, () => []);
+    }
   }, [aktif]);
 
-  const konumuIsle = useCallback((hamVektor: number[]) => {
-    const filtreliVektor = hamVektor.map((r, i) => {
-      if (r <= MIN_RSSI) {
-        kalmanFiltreleriRef.current[i].sifirla();
-        return MIN_RSSI;
-      }
-      return kalmanFiltreleriRef.current[i].guncelle(r);
-    });
-
-    // Tüm geçerli sinyaller çok zayıfsa kullanıcı harita koridorundan çıkmıştır
-    const gecerliSinyaller = filtreliVektor.filter((r) => r > MIN_RSSI);
-    const enGucluRssi = gecerliSinyaller.length > 0 ? Math.max(...gecerliSinyaller) : MIN_RSSI;
-    setAlanDisi(enGucluRssi < DIS_ALAN_ESIGI_DBM);
-
-    // K=2 optime WKNN ile Y ekseni kestirimi
-    const hamKonum = wknnKonumBul(filtreliVektor, radyoHaritasiRef.current, 2);
-    if (!hamKonum) return;
-
-    // Sağa-sola (X ekseni) kestirimi: Sol beaconlar (B1, B3) vs Sağ beacon (B2) RSSI farkı
-    let hedefX = hamKonum.x;
-    const solDegerler = [filtreliVektor[0], filtreliVektor[2]].filter((v) => v !== undefined && v > MIN_RSSI);
-    const sagDeger = filtreliVektor[1];
-    if (solDegerler.length > 0 && sagDeger !== undefined && sagDeger > MIN_RSSI) {
-      const solMaks = Math.max(...solDegerler);
-      const yatayFark = sagDeger - solMaks; // pozitifse sağa yakın, negatifse sola yakın
-      hedefX = sinirlaAralik(KORIDOR_ORTA_X + yatayFark * 0.14, 0.35, KORIDOR_GENISLIK - 0.35);
-    }
-
-    const hedefY = sinirlaAralik(hamKonum.y, 0, KORIDOR_UZUNLUK);
-
-    // Zıplama önleyici hız sınırı + hızlı EMA
-    const onceki = oncekiKonumRef.current;
-    const hamAdimX = hedefX - onceki.x;
-    const hamAdimY = hedefY - onceki.y;
-    const adimMesafe = Math.hypot(hamAdimX, hamAdimY);
-    const olcek = adimMesafe > MAKS_ADIM_M ? MAKS_ADIM_M / adimMesafe : 1;
-
-    const yumusakKonum = {
-      x: sinirlaAralik(onceki.x + KONUM_YUMUSATMA * hamAdimX * olcek, 0.3, KORIDOR_GENISLIK - 0.3),
-      y: sinirlaAralik(onceki.y + KONUM_YUMUSATMA * hamAdimY * olcek, 0, KORIDOR_UZUNLUK),
-    };
-    oncekiKonumRef.current = yumusakKonum;
-    setTahminiKonum(yumusakKonum);
-
-    // Snap-to-Graph (yürüme düğümleri)
-    let enYakin = YURUME_DUGUMLERI[0];
-    let enKisaMesafe = Infinity;
-    for (const d of YURUME_DUGUMLERI) {
-      const mesafe = Math.hypot(yumusakKonum.x - d.x, yumusakKonum.y - d.y);
-      if (mesafe < enKisaMesafe) {
-        enKisaMesafe = mesafe;
-        enYakin = d;
+  // Gelen her BLE olayını sadece havuza ekle; ekrandaki ikonu doğrudan oynatma!
+  useEffect(() => {
+    if (!iosMu || !aktif) return;
+    sonRssiMapRef.current = canliRssiMap;
+    for (let i = 0; i < BEACON_SAYISI; i++) {
+      const val = canliRssiMap[`B${i + 1}`];
+      if (val !== undefined && val > MIN_RSSI) {
+        saniyeHavuzuRef.current[i].push(val);
       }
     }
+  }, [iosMu, aktif, canliRssiMap]);
 
-    const mevcutDugum = DUGUM_SOZLUGU[aktifDugumRef.current] ?? YURUME_DUGUMLERI[0];
-    const mevcutMesafe = Math.hypot(yumusakKonum.x - mevcutDugum.x, yumusakKonum.y - mevcutDugum.y);
+  const konumuIsle = useCallback(
+    (hamVektor: number[]) => {
+      // 1. 1B Kalman Filtresi
+      const filtreliVektor = hamVektor.map((r, i) => {
+        if (r <= MIN_RSSI) {
+          kalmanFiltreleriRef.current[i].sifirla();
+          return MIN_RSSI;
+        }
+        return kalmanFiltreleriRef.current[i].guncelle(r);
+      });
 
-    if (enYakin.id !== mevcutDugum.id && enKisaMesafe + SNAP_HISTEREZ_M < mevcutMesafe) {
-      aktifDugumRef.current = enYakin.id;
-      setAktifDugumId(enYakin.id);
-    }
-  }, []);
+      const gecerliSinyaller = filtreliVektor.filter((r) => r > MIN_RSSI);
+      const enGucluRssi = gecerliSinyaller.length > 0 ? Math.max(...gecerliSinyaller) : MIN_RSSI;
+      setAlanDisi(enGucluRssi < DIS_ALAN_ESIGI_DBM);
 
+      // 2. WKNN (K=2)
+      const hamKonum = wknnKonumBul(filtreliVektor, radyoHaritasiRef.current, 2);
+      if (!hamKonum) return;
+
+      // 3. Sağa-sola (X) yumuşak kestirim
+      let hedefX = KORIDOR_ORTA_X;
+      const solDegerler = [filtreliVektor[0], filtreliVektor[2]].filter((v) => v !== undefined && v > MIN_RSSI);
+      const sagDeger = filtreliVektor[1];
+      if (solDegerler.length > 0 && sagDeger !== undefined && sagDeger > MIN_RSSI) {
+        const solMaks = Math.max(...solDegerler);
+        const yatayFark = sinirlaAralik(sagDeger - solMaks, -8, 8);
+        hedefX = sinirlaAralik(KORIDOR_ORTA_X + yatayFark * 0.12, 0.45, KORIDOR_GENISLIK - 0.45);
+      }
+
+      const hedefY = sinirlaAralik(hamKonum.y, 0, KORIDOR_UZUNLUK);
+
+      // 4. EMA + Ölü Bölge + Saniye Başına Maksimum 0.85m Adım Kilidi
+      const onceki = oncekiKonumRef.current;
+      const istenenY = onceki.y + KONUM_YUMUSATMA * (hedefY - onceki.y);
+      const istenenX = onceki.x + YATAY_YUMUSATMA * (hedefX - onceki.x);
+
+      const farkX = istenenX - onceki.x;
+      const farkY = istenenY - onceki.y;
+      const toplamMesafe = Math.hypot(farkX, farkY);
+
+      if (toplamMesafe < OLUM_BOLGE_M) return;
+
+      const olcek = toplamMesafe > MAKS_ADIM_M ? MAKS_ADIM_M / toplamMesafe : 1;
+
+      const yumusakKonum = {
+        x: sinirlaAralik(onceki.x + farkX * olcek, 0.4, KORIDOR_GENISLIK - 0.4),
+        y: sinirlaAralik(onceki.y + farkY * olcek, 0, KORIDOR_UZUNLUK),
+      };
+      oncekiKonumRef.current = yumusakKonum;
+      setTahminiKonum(yumusakKonum);
+
+      // İkonu 850ms sürede yeni konuma yağ gibi kaydır
+      Animated.parallel([
+        Animated.timing(ikonLeftAnim, {
+          toValue: xSol(yumusakKonum.x) - 16,
+          duration: 850,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: false,
+        }),
+        Animated.timing(ikonBottomAnim, {
+          toValue: yAlt(yumusakKonum.y) - 16,
+          duration: 850,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: false,
+        }),
+      ]).start();
+
+      // 5. Snap-to-Graph
+      let enYakin = YURUME_DUGUMLERI[0];
+      let enKisaMesafe = Infinity;
+      for (const d of YURUME_DUGUMLERI) {
+        const mesafe = Math.hypot(yumusakKonum.x - d.x, yumusakKonum.y - d.y);
+        if (mesafe < enKisaMesafe) {
+          enKisaMesafe = mesafe;
+          enYakin = d;
+        }
+      }
+
+      const mevcutDugum = DUGUM_SOZLUGU[aktifDugumRef.current] ?? YURUME_DUGUMLERI[0];
+      const mevcutMesafe = Math.hypot(yumusakKonum.x - mevcutDugum.x, yumusakKonum.y - mevcutDugum.y);
+
+      if (enYakin.id !== mevcutDugum.id && enKisaMesafe + SNAP_HISTEREZ_M < mevcutMesafe) {
+        aktifDugumRef.current = enYakin.id;
+        setAktifDugumId(enYakin.id);
+      }
+    },
+    [ikonLeftAnim, ikonBottomAnim]
+  );
+
+  // iOS: Sabit 1000ms döngüsü — o 1 saniyede biriken okumaların medyanını alıp ikonu kaydırır
   useEffect(() => {
     if (!iosMu || !aktif) return;
 
-    const hamVektor = Array.from({ length: BEACON_SAYISI }, (_, i) => canliRssiMap[`B${i + 1}`] ?? MIN_RSSI);
-    if (hamVektor.every((r) => r <= MIN_RSSI)) {
-      setSinyalYok(true);
-      kalmanFiltreleriRef.current.forEach((f) => f.sifirla());
-      return;
-    }
-    setSinyalYok(false);
-    konumuIsle(hamVektor);
-  }, [iosMu, aktif, canliRssiMap, konumuIsle]);
+    const timer = setInterval(() => {
+      const havuz = saniyeHavuzuRef.current;
+      const medyanVektor = havuz.map((liste, i) => {
+        if (liste.length > 0) {
+          const med = medyanHesapla(liste);
+          havuz[i] = []; // Havuzu sıfırla
+          return med;
+        }
+        return sonRssiMapRef.current[`B${i + 1}`] ?? MIN_RSSI;
+      });
 
+      if (medyanVektor.every((r) => r <= MIN_RSSI)) {
+        setSinyalYok(true);
+        kalmanFiltreleriRef.current.forEach((f) => f.sifirla());
+        return;
+      }
+      setSinyalYok(false);
+      konumuIsle(medyanVektor);
+    }, KONUM_GUNCELLEME_MS);
+
+    return () => clearInterval(timer);
+  }, [iosMu, aktif, konumuIsle]);
+
+  // Web simülasyonu
   useEffect(() => {
     if (iosMu || !aktif) return;
     setSinyalYok(false);
     const timer = setInterval(() => {
-      konumuIsle(simuleRssiVektoru(simuleXRef.current, simuleYRef.current, 1.2));
+      konumuIsle(simuleRssiVektoru(simuleXRef.current, simuleYRef.current, 1.0));
     }, SIM_TIK_MS);
     return () => clearInterval(timer);
   }, [iosMu, aktif, konumuIsle]);
@@ -499,11 +569,11 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
               );
             })}
 
-            {/* Canlı Kullanıcı Konumu */}
-            <View
+            {/* Animasyonlu Yumuşak Kullanıcı Konumu */}
+            <Animated.View
               style={[
                 stil.kullaniciKapsayici,
-                { left: xSol(tahminiKonum.x) - 16, bottom: yAlt(tahminiKonum.y) - 16 },
+                { left: ikonLeftAnim, bottom: ikonBottomAnim },
               ]}
             >
               <Animated.View
@@ -515,7 +585,7 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
               <View style={[stil.kullaniciNokta, alanDisi && { backgroundColor: '#f59e0b' }]}>
                 <Text style={stil.kullaniciYonOk}>{yonTalimati.ileriMi ? '▲' : '▼'}</Text>
               </View>
-            </View>
+            </Animated.View>
           </View>
         </View>
 
