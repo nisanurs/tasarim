@@ -51,7 +51,7 @@ interface OlcumAyari {
 }
 
 const BEACON_UUID = 'E2C56DB5-DFFB-48D2-B060-D0F5A71096E0';
-const ORNEK_HEDEFI = 30;
+const ORNEK_HEDEFI = 15; // Her yönde 15 örnek -> Çift yönde nokta başı toplam 30 örnek (N=30) medyanı
 const MAX_WAYPOINT = YURUME_UZUNLUK_M / WAYPOINT_ARALIK_M + 1;
 const YURUME_NOKTA_ID = `YURUME_PARKURU_${YURUME_UZUNLUK_M}M`;
 const EKRAN_AC_KALSIN_ETIKETI = 'aeroguide-olcum';
@@ -59,7 +59,15 @@ const EKRAN_AC_KALSIN_ETIKETI = 'aeroguide-olcum';
 const REFERANS_NOKTALARI = Array.from({ length: REFERANS_SAYISI }, (_, i) => `RP_${String(i + 1).padStart(2, '0')}`);
 const TEST_NOKTALARI = Array.from({ length: TEST_SAYISI }, (_, i) => `TP_${String(i + 1).padStart(2, '0')}`);
 const DOGRULAMA_NOKTALARI = Array.from({ length: DOGRULAMA_SAYISI }, (_, i) => `VP_${String(i + 1).padStart(2, '0')}`);
-const YONLER = ['0°', '90°', '180°', '270°'];
+
+// Çift yönlü ölçüm protokolü: 0° (+Y İleri) ve 180° (-Y Geri)
+const YONLER = ['0°', '180°'];
+const YON_ETIKETLERI: Record<string, string> = {
+  '0°': '0° (+Y İleri)',
+  '180°': '180° (-Y Geri)',
+};
+
+const OTURUMLAR = [1, 2];
 
 const MOD_ETIKETLERI: Record<OlcumModu, string> = {
   REFERANS: 'Referans',
@@ -68,7 +76,7 @@ const MOD_ETIKETLERI: Record<OlcumModu, string> = {
   YURUME: 'Yürüme',
 };
 const MOD_ACIKLAMALARI: Record<OlcumModu, string> = {
-  REFERANS: 'Sabit referans noktalarında her yönde ölçüm alır. Konum haritasının (parmak izi) ham verisidir.',
+  REFERANS: '12 sabit referans noktasında çift yönlü (+Y ileri ve -Y geri) ölçüm alır. Radyo haritasını oluşturur.',
   TEST: 'Test noktalarında ölçüm alır. Konumlandırma doğruluğunu sınamak için kullanılır.',
   DOGRULAMA: 'Doğrulama noktalarında ölçüm alır. Sonuçları bağımsız olarak kontrol etmek içindir.',
   YURUME: `${YURUME_UZUNLUK_M} m uzunluğundaki parkuru yürürken ölçüm alır; her ${WAYPOINT_ARALIK_M} m'de bir ara noktayı işaretlersiniz.`,
@@ -117,6 +125,13 @@ function Uygulama() {
     mod === 'REFERANS' ? REFERANS_NOKTALARI : mod === 'TEST' ? TEST_NOKTALARI : DOGRULAMA_NOKTALARI;
   const aktifNoktaAdi = mod === 'YURUME' ? YURUME_NOKTA_ID : aktifNoktaListesi[seciliNoktaIndex] ?? aktifNoktaListesi[0];
   const efektifYon = mod === 'REFERANS' ? yon : '0°';
+
+  const aktifKoordinat = useMemo(() => {
+    if (mod === 'REFERANS') return referansKoordinati(seciliNoktaIndex);
+    if (mod === 'TEST') return testKoordinati(seciliNoktaIndex);
+    if (mod === 'DOGRULAMA') return dogrulamaKoordinati(seciliNoktaIndex);
+    return null;
+  }, [mod, seciliNoktaIndex]);
 
   const ayarRef = useRef<OlcumAyari>({ mod, noktaId: aktifNoktaAdi, yon: efektifYon, oturum, seciliNoktaIndex });
   useEffect(() => {
@@ -278,7 +293,9 @@ function Uygulama() {
     } else if (a.mod === 'DOGRULAMA') {
       setSeciliNoktaIndex((i) => Math.min(DOGRULAMA_NOKTALARI.length - 1, i + 1));
     }
-    setSonMesaj(`✓ ${a.noktaId}${a.mod === 'REFERANS' ? ` / ${a.yon}` : ''} tamamlandı. Sıradaki ölçüme geçildi.`);
+    setSonMesaj(
+      `✓ ${a.noktaId}${a.mod === 'REFERANS' ? ` (${YON_ETIKETLERI[a.yon] ?? a.yon})` : ''} tamamlandı. Sıradaki ölçüme geçildi.`
+    );
     setOrnekSayaci(0);
   };
 
@@ -354,7 +371,7 @@ function Uygulama() {
       if (kayitlarRef.current.some(ayniOlcum)) {
         const onay = await onayIste(
           'Bu ölçüm zaten var',
-          `${aktifNoktaAdi} / ${efektifYon} / Oturum ${oturum} için kayıt mevcut. Eski kayıtlar silinip yeniden ölçülsün mü?`
+          `${aktifNoktaAdi} / ${YON_ETIKETLERI[efektifYon] ?? efektifYon} / Oturum ${oturum} için kayıt mevcut. Eski kayıtlar silinip yeniden ölçülsün mü?`
         );
         if (!onay) return;
         olcumuTamamenSil(hedefOlcum);
@@ -488,6 +505,8 @@ function Uygulama() {
   const rozetMetin = iosMu ? (iosTaramaAktif ? 'Tarama Aktif' : 'Tarama Kapalı') : 'Simülasyon';
   const gorunenBeaconSayisi = Object.values(anlikRssi).filter((r) => r > MIN_RSSI).length;
 
+  const koordEtiket = aktifKoordinat ? ` (X:${aktifKoordinat.x.toFixed(1)}m, Y:${aktifKoordinat.y.toFixed(1)}m)` : '';
+
   const yonlendirmeMetni =
     aktifEkran === 'NAVIGASYON'
       ? 'Gitmek istediğiniz noktayı seçin. Mavi nokta konumunuzu, turkuaz çizgi izlemeniz gereken rotayı gösterir.'
@@ -496,12 +515,12 @@ function Uygulama() {
         : kayitAktif
           ? mod === 'YURUME'
             ? 'Parkuru yürüyün; her ara noktaya geldiğinizde "Ara Noktaya Bastım" düğmesine basın.'
-            : 'Ölçüm sürüyor. Telefonu sabit tutun ve hareket etmeyin.'
+            : 'Ölçüm sürüyor. Telefonu bel/göğüs hizasında sabit tutun.'
           : mod === 'YURUME'
             ? 'Parkurun başında durun ve "Ölçümü Başlat"a basın.'
             : mod === 'REFERANS'
-              ? `${aktifNoktaAdi} noktasında durun, ${yon} yönüne dönün ve "Ölçümü Başlat"a basın.`
-              : `${aktifNoktaAdi} noktasında durun ve "Ölçümü Başlat"a basın.`;
+              ? `${aktifNoktaAdi}${koordEtiket} noktasında durun, ${YON_ETIKETLERI[yon] ?? yon} yönüne dönün ve başlatın.`
+              : `${aktifNoktaAdi}${koordEtiket} noktasında durun ve "Ölçümü Başlat"a basın.`;
 
   const sinyalRozeti: { metin: string; ton: RozetTonu } = !iosMu
     ? { metin: 'Simülasyon verisi', ton: 'bilgi' }
@@ -628,7 +647,7 @@ function Uygulama() {
                     <View style={styles.aktifNoktaKutu}>
                       <Text style={styles.aktifNoktaYazi}>{aktifNoktaAdi}</Text>
                       <Text style={styles.aktifNoktaAlt}>
-                        Nokta {seciliNoktaIndex + 1} / {aktifNoktaListesi.length}
+                        {aktifKoordinat ? `X:${aktifKoordinat.x.toFixed(1)}m · Y:${aktifKoordinat.y.toFixed(1)}m` : ''} ({seciliNoktaIndex + 1}/{aktifNoktaListesi.length})
                       </Text>
                     </View>
                     <TouchableOpacity
@@ -642,7 +661,7 @@ function Uygulama() {
 
                   {mod === 'REFERANS' && (
                     <>
-                      <Text style={[styles.etiket, { marginTop: 14 }]}>Yön (her noktada 4 yön × {ORNEK_HEDEFI} örnek)</Text>
+                      <Text style={[styles.etiket, { marginTop: 14 }]}>Yön (2 yön × {ORNEK_HEDEFI} örnek = nokta başı N=30)</Text>
                       <View style={styles.satir}>
                         {YONLER.map((y) => (
                           <TouchableOpacity
@@ -651,7 +670,9 @@ function Uygulama() {
                             style={[styles.secimButon, yon === y && styles.secimButonAktif, pasif]}
                             onPress={() => setYon(y)}
                           >
-                            <Text style={[styles.secimYazi, yon === y && styles.secimYaziAktif]}>{y}</Text>
+                            <Text style={[styles.secimYazi, yon === y && styles.secimYaziAktif]}>
+                              {YON_ETIKETLERI[y] ?? y}
+                            </Text>
                           </TouchableOpacity>
                         ))}
                       </View>
@@ -672,14 +693,16 @@ function Uygulama() {
 
               <Text style={styles.etiket}>Oturum</Text>
               <View style={styles.satir}>
-                {[1, 2, 3].map((o) => (
+                {OTURUMLAR.map((o) => (
                   <TouchableOpacity
                     key={o}
                     disabled={kayitAktif}
                     style={[styles.secimButon, oturum === o && styles.secimButonAktif, pasif]}
                     onPress={() => setOturum(o)}
                   >
-                    <Text style={[styles.secimYazi, oturum === o && styles.secimYaziAktif]}>Oturum {o}</Text>
+                    <Text style={[styles.secimYazi, oturum === o && styles.secimYaziAktif]}>
+                      {o === 1 ? 'Oturum 1 (Ana Harita)' : 'Oturum 2 (Ek / Doğrulama)'}
+                    </Text>
                   </TouchableOpacity>
                 ))}
               </View>

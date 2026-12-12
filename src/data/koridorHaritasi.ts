@@ -135,34 +135,42 @@ export const ORNEK_RADYO_HARITASI: ReferansNoktasi[] = Array.from({ length: REFE
 export function olcumlerdenRadyoHaritasi(
     satirlar: { mod: string; noktaId: string; rssi: Record<string, number> }[]
 ): ReferansNoktasi[] {
-    const gruplar = new Map<string, { toplam: number[]; adet: number[] }>();
+    const gruplar = new Map<string, number[][]>();
 
     for (const s of satirlar) {
         if (s.mod !== 'REFERANS') continue;
-        const g =
-            gruplar.get(s.noktaId) ?? {
-                toplam: Array(BEACON_SAYISI).fill(0),
-                adet: Array(BEACON_SAYISI).fill(0),
-            };
+
+        const g = gruplar.get(s.noktaId) ?? Array.from({ length: BEACON_SAYISI }, () => []);
+
         for (let i = 0; i < BEACON_SAYISI; i++) {
             const r = s.rssi[`B${i + 1}`];
-            if (r !== undefined && r > MIN_RSSI) {
-                g.toplam[i] += r;
-                g.adet[i] += 1;
+            if (typeof r === 'number' && Number.isFinite(r) && r > MIN_RSSI && r <= MAX_RSSI) {
+                g[i].push(r);
             }
         }
+
         gruplar.set(s.noktaId, g);
     }
 
+    const medyan = (degerler: number[]): number => {
+        if (degerler.length === 0) return MIN_RSSI;
+        const sirali = [...degerler].sort((a, b) => a - b);
+        const orta = Math.floor(sirali.length / 2);
+        if (sirali.length % 2 === 0) {
+            return Number(((sirali[orta - 1] + sirali[orta]) / 2).toFixed(1));
+        }
+        return Number(sirali[orta].toFixed(1));
+    };
+
     return Array.from(gruplar.entries())
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([id, g]) => {
+        .map(([id, beaconVerileri]) => {
             const { x, y } = referansKoordinati(Number(id.slice(3)) - 1);
             return {
                 id,
                 x,
                 y,
-                rssiVektoru: g.toplam.map((t, i) => (g.adet[i] > 0 ? Number((t / g.adet[i]).toFixed(1)) : MIN_RSSI)),
+                rssiVektoru: beaconVerileri.map(medyan),
             };
         });
 }
