@@ -1,17 +1,16 @@
-// =============================================================================
-// KORİDOR AYARLARI
-// =============================================================================
-
 export const KORIDOR_GENISLIK = 3.6; // metre (6 karo)
 export const KORIDOR_UZUNLUK = 9.0; // metre (15 karo)
 
 export const BEACON_KOORDINATLARI = [
-    { id: 'B1', x: 0.6, y: 1.2 },
-    { id: 'B2', x: 3.0, y: 4.8 },
-    { id: 'B3', x: 0.6, y: 8.4 },
+    { id: 'B1', x: 1.8, y: 1.2 },
+    { id: 'B2', x: 1.8, y: 4.8 },
+    { id: 'B3', x: 1.8, y: 8.4 },
 ];
-export const BEACON_SAYISI = BEACON_KOORDINATLARI.length;
 
+export const ORTALAMA_ADIM_UZUNLUGU_M = 0.68; // 1 adımın ortalama metre karşılığı
+export const BLE_AGIRLIK_KATSAYISI = 0.35;    // Adım atıldığında %65 PDR + %35 BLE harmanı
+
+export const BEACON_SAYISI = BEACON_KOORDINATLARI.length;
 export const MIN_GORUNEN_BEACON = 2;
 
 export const RP_SUTUN_X: number[] = [1.8];

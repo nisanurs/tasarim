@@ -15,8 +15,9 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.aeroguide.olcum",
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "Kapalı alan navigasyon testleri kapsamında BLE beacon sinyallerini okumak için konum izni gereklidir.",
+        "NSLocationWhenInUseUsageDescription": "Kapalı alan navigasyon testleri kapsamında BLE beacon sinyallerini ve yön bilgisini okumak için konum izni gereklidir.",
         "NSBluetoothAlwaysUsageDescription": "Bluetooth durumunu izlemek ve beacon sinyallerini okumak için Bluetooth erişimi gereklidir.",
+        "NSMotionUsageDescription": "İç mekan navigasyonu sırasında adımlarınızı algılamak ve konum doğruluğunu artırmak için hareket sensörleri kullanılır.",
         "ITSAppUsesNonExemptEncryption": false
       }
     },
