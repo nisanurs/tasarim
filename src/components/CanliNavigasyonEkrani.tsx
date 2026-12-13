@@ -20,8 +20,6 @@ import {
 import { RENK, styles as ortak } from '../styles/Appstil';
 import { DurumRozeti, RozetTonu } from './DurumRozeti';
 
-// expo-location yerel bir modüldür. Eski build'de yoksa require hata fırlatır; yakalanır ve
-// eğim düzeltmeli yedek pusula (ivmeölçer + manyetometre) devreye girer.
 let KonumModulu: any = null;
 try {
   KonumModulu = require('expo-location');
@@ -36,11 +34,7 @@ interface Props {
   radyoHaritasiOlculen?: boolean;
 }
 
-// Yolcuya gösterilmeyen teknik bilgiler (derece, adım, koordinat, harita kaynağı) yalnızca bu açıkken görünür
 const GELISTIRICI_MODU = false;
-
-// Koridorun (+y ekseni) manyetik pusula açısı. null ise ilk doğrulanan yürüyüşte
-// kullanıcının baktığı yön "koridor ileri" kabul edilir.
 const KORIDOR_YONELIMI_DERECE: number | null = null;
 
 const HARITA_GENISLIK_PX = 216;
@@ -49,14 +43,17 @@ const HARITA_YUKSEKLIK_PX = Math.min(460, Math.round((HARITA_GENISLIK_PX * KORID
 // Sensör Füzyonu (BLE + PDR Adım Sayar + Pusula) Sabitleri
 const KONUM_GUNCELLEME_MS = 1000;
 const ORTALAMA_ADIM_UZUNLUGU_M = 0.68;
-const BLE_FUZYON_AGIRLIGI = 0.35; // %65 PDR + %35 BLE
-const BLE_BAYATLIK_MS = 3000;
-const ILK_KONUM_ORNEK_SAYISI = 3;
+const BLE_FUZYON_AGIRLIGI = 0.40; // %60 PDR + %40 BLE
+const BLE_BAYATLIK_MS = 3500;
+const ILK_KONUM_ORNEK_SAYISI = 5;
+const ILK_KONUM_YAYILIM_ESIGI_M = 2.2;
+const WKNN_K = 4;
+const BLE_X_GUVENILIR = false; // Beaconlar orta eksende: X koridor merkezinde dengelenir
 const ADIM_DOGRULAMA_PENCERESI_MS = 4000;
 const ADIM_DOGRULAMA_MIN = 2;
 const YURUME_ZAMAN_ASIMI_MS = 2500;
-const MERKEZE_CEKIM_ORANI = 0.03;
-const KORIDOR_BOYU_SIN_ESIGI = 0.35;
+const MERKEZE_CEKIM_ORANI = 0.04;
+const KORIDOR_BOYU_SIN_ESIGI = 0.40;
 const BLE_TEK_BASINA_ESIK_M = 0.8;
 const BLE_TEK_BASINA_ARDISIK = 2;
 const PUSULA_YUMUSATMA = 0.25;
@@ -103,18 +100,15 @@ const vektorCarpim = (a: Vektor3, b: Vektor3): Vektor3 => ({
 
 const vektorNoktaCarpim = (a: Vektor3, b: Vektor3): number => a.x * b.x + a.y * b.y + a.z * b.z;
 
-// Yedek pusula: iOS ivmeölçer değeri "aşağı" yönünü gösterir (düz tutulan telefonda z = -1).
-// Telefon yataysa üst kenarın, dik tutulursa arka kameranın (-z) baktığı yön alınır.
-// Dönüş: manyetik kuzeyden saat yönünde derece, hesaplanamazsa null.
 const egimDuzeltmeliAci = (ivme: Vektor3, manyetik: Vektor3): number | null => {
   const ivmeBuyuklugu = Math.hypot(ivme.x, ivme.y, ivme.z);
   if (ivmeBuyuklugu < 0.3) return null;
 
   const yukari: Vektor3 = { x: -ivme.x / ivmeBuyuklugu, y: -ivme.y / ivmeBuyuklugu, z: -ivme.z / ivmeBuyuklugu };
-
   const douRaw = vektorCarpim(manyetik, yukari);
   const douBuyuklugu = Math.hypot(douRaw.x, douRaw.y, douRaw.z);
   if (douBuyuklugu < 1e-6) return null;
+
   const dogu: Vektor3 = { x: douRaw.x / douBuyuklugu, y: douRaw.y / douBuyuklugu, z: douRaw.z / douBuyuklugu };
   const kuzey = vektorCarpim(yukari, dogu);
 
@@ -147,13 +141,11 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
   const [alanDisi, setAlanDisi] = useState<boolean>(false);
   const [ayrintiAcik, setAyrintiAcik] = useState<boolean>(false);
 
-  // Yalnızca geliştirici modunda gösterilen sensör bilgileri
   const [toplamAdim, setToplamAdim] = useState<number>(0);
   const [pedometreAktif, setPedometreAktif] = useState<boolean>(false);
   const [mutlakPusulaAcisi, setMutlakPusulaAcisi] = useState<number>(0);
   const [pusulaKaynagi, setPusulaKaynagi] = useState<string>('-');
 
-  // Koridora göre bağıl yönelim (0° = koridor boyunca ileri, +y)
   const [bagilYonelimAcisi, setBagilYonelimAcisi] = useState<number>(0);
 
   const hamPusulaAcisiRef = useRef<number>(0);
@@ -172,13 +164,13 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
   const ilkKonumAlindiRef = useRef<boolean>(false);
   const ilkAdaylarRef = useRef<Array<{ x: number; y: number }>>([]);
   const bleSonKonumRef = useRef<{ x: number; y: number; zaman: number } | null>(null);
+  const bleGecmisiRef = useRef<Array<{ y: number; zaman: number }>>([]);
   const bleSapmaSayaciRef = useRef<number>(0);
   const alanDisiRef = useRef<boolean>(false);
 
   const ikonXAnim = useRef(new Animated.Value(xSol(KORIDOR_ORTA_X) - 16)).current;
   const ikonYAnim = useRef(new Animated.Value(-yAlt(0))).current;
 
-  // Hedef pusulası ibresi: sürekli (sarmayan) açı üzerinden native sürücüyle döner
   const ibreAnim = useRef(new Animated.Value(0)).current;
   const ibreSurekliAciRef = useRef<number>(0);
 
@@ -217,7 +209,6 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
   }, [radyoHaritasi]);
 
   // ---------------------------------------------------------------- Yönelim (pusula)
-  // Mutlak pusula açısını yumuşatır, koridora göre bağıl yönelime çevirir.
   const yonelimGuncelle = useCallback((mutlakAci: number) => {
     const fark = aciFarkiNormalize(mutlakAci - hamPusulaAcisiRef.current);
     const yumusak = pusulaHazirRef.current
@@ -227,7 +218,6 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
     pusulaHazirRef.current = true;
 
     if (pusulaReferansAcisiRef.current === null) {
-      // Geçici referans: ilk doğrulanan yürüyüşte kesinleştirilir
       pusulaReferansAcisiRef.current = yumusak;
     }
 
@@ -349,8 +339,7 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
     [ikonXAnim, ikonYAnim]
   );
 
-  // ---------------------------------------------------------------- Adım (PDR) füzyonu
-  // Doğrulanmış adımları pusula yönüne göre (dx, dy) ilerlemesine çevirir ve BLE ile harmanlar.
+  // ---------------------------------------------------------------- Adım (PDR) + Pusula + BLE Sinyal Trendi Füzyonu
   const adimiUygula = useCallback(
     (adet: number) => {
       if (!ilkKonumAlindiRef.current || adet <= 0) return;
@@ -360,15 +349,34 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
       const radyan = (bagilYonelimRef.current * Math.PI) / 180;
 
       const pdrX = onceki.x + mesafe * Math.sin(radyan);
-      const pdrY = onceki.y + mesafe * Math.cos(radyan);
+      let pdrY = onceki.y + mesafe * Math.cos(radyan);
 
       const ble = bleSonKonumRef.current;
       const bleTaze = ble !== null && Date.now() - ble.zaman <= BLE_BAYATLIK_MS && !alanDisiRef.current;
 
+      // BLE sinyal trendi ile pusula yönünü denetle:
+      // Pusula yanlış kalibre olmuş olsa bile BLE konumu belirgin biçimde ters yöne akıyorsa yönü düzelt
+      const gecmis = bleGecmisiRef.current;
+      if (bleTaze && ble && gecmis.length >= 2) {
+        const ilkBle = gecmis[0];
+        const bleFarkY = ble.y - ilkBle.y;
+        const pdrFarkY = pdrY - onceki.y;
+        if (Math.abs(bleFarkY) >= 1.5 && Math.sign(bleFarkY) !== Math.sign(pdrFarkY)) {
+          // Pusula referansını 180° çevirerek koridor yönüyle hizala
+          if (pusulaReferansAcisiRef.current !== null) {
+            pusulaReferansAcisiRef.current = (pusulaReferansAcisiRef.current + 180) % 360;
+            const yeniBagil = (bagilYonelimRef.current + 180) % 360;
+            bagilYonelimRef.current = yeniBagil;
+            sonGosterilenYonelimRef.current = yeniBagil;
+            setBagilYonelimAcisi(yeniBagil);
+          }
+          pdrY = onceki.y - mesafe * Math.cos(radyan);
+        }
+      }
+
       const birlesikY = bleTaze && ble ? (1 - BLE_FUZYON_AGIRLIGI) * pdrY + BLE_FUZYON_AGIRLIGI * ble.y : pdrY;
       let birlesikX = pdrX;
 
-      // Koridor boyunca yürürken (sağ/sola dönüş yokken) X, pusula hatası birikmesin diye merkeze çekilir
       if (Math.abs(Math.sin(radyan)) < KORIDOR_BOYU_SIN_ESIGI) {
         birlesikX += Math.min(1, MERKEZE_CEKIM_ORANI * adet) * (KORIDOR_ORTA_X - birlesikX);
       }
@@ -381,7 +389,6 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
     [ikonuKaydir]
   );
 
-  // Pedometreden gelen adım artışını doğrular: el hareketlerinden gelen tekil adımlar sayılmaz.
   const adimOlayi = useCallback(
     (artis: number) => {
       const simdi = Date.now();
@@ -402,13 +409,16 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
       sonAdimZamaniRef.current = simdi;
       adimHavuzuRef.current = [];
 
-      // İlk doğrulanan yürüyüşte baktığı yön "koridor ileri" kabul edilir (mutlak yön tanımlı değilse)
+      // İlk doğrulanan yürüyüşte başlangıç noktasına göre pusula referansını akıllı hizala
       if (KORIDOR_YONELIMI_DERECE === null && !yurumeReferansiAlindiRef.current && pusulaHazirRef.current) {
         yurumeReferansiAlindiRef.current = true;
-        pusulaReferansAcisiRef.current = hamPusulaAcisiRef.current;
-        bagilYonelimRef.current = 0;
-        sonGosterilenYonelimRef.current = 0;
-        setBagilYonelimAcisi(0);
+        const mevcutY = oncekiKonumRef.current.y;
+        // Koridorun sonuna yakınsak (y > 6.5m) kullanıcı büyük ihtimalle girişe (-Y, 180°) yürüyordur
+        const baslangicAcisi = mevcutY > KORIDOR_UZUNLUK - 2.5 ? 180 : 0;
+        pusulaReferansAcisiRef.current = (hamPusulaAcisiRef.current - baslangicAcisi + 360) % 360;
+        bagilYonelimRef.current = baslangicAcisi;
+        sonGosterilenYonelimRef.current = baslangicAcisi;
+        setBagilYonelimAcisi(baslangicAcisi);
       }
 
       adimiUygula(toplam);
@@ -486,8 +496,6 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
     }
   }, [iosMu, aktif, canliRssiMap]);
 
-  // BLE yalnızca (1) ilk konumu bulmak, (2) adım füzyonuna referans vermek ve
-  // (3) pedometre yoksa ölü bantlı takip için kullanılır. Adım yokken konum ASLA kendiliğinden değişmez.
   const konumuIsle = useCallback(
     (hamVektor: number[]) => {
       const filtreliVektor = hamVektor.map((r, i) => {
@@ -504,19 +512,28 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
       alanDisiRef.current = disarida;
       setAlanDisi(disarida);
 
-      const ham = wknnKonumBul(filtreliVektor, radyoHaritasiRef.current, 2);
-      if (!ham) return;
+      const ham = wknnKonumBul(filtreliVektor, radyoHaritasiRef.current, WKNN_K);
+      if (!ham) return; // yetersiz beacon: son konum korunur
 
+      const simdi = Date.now();
       const bleKonum = {
-        x: sinirlaAralik(ham.x, 0.35, KORIDOR_GENISLIK - 0.35),
+        x: BLE_X_GUVENILIR ? sinirlaAralik(ham.x, 0.35, KORIDOR_GENISLIK - 0.35) : KORIDOR_ORTA_X,
         y: sinirlaAralik(ham.y, 0, KORIDOR_UZUNLUK),
       };
-      bleSonKonumRef.current = { ...bleKonum, zaman: Date.now() };
+      bleSonKonumRef.current = { ...bleKonum, zaman: simdi };
 
-      // 1) Başlangıç konumu: ilk birkaç BLE tahmininin medyanı, bir kez
+      // Son 4 saniyelik BLE Y geçmişini tut (yön trendi doğrulaması için)
+      bleGecmisiRef.current.push({ y: bleKonum.y, zaman: simdi });
+      bleGecmisiRef.current = bleGecmisiRef.current.filter((g) => simdi - g.zaman <= 4000);
+
+      // 1) Otonom başlangıç konumu: beaconlardan tutarlı ilk tahmini bul
       if (!ilkKonumAlindiRef.current) {
         ilkAdaylarRef.current.push(bleKonum);
+        if (ilkAdaylarRef.current.length > ILK_KONUM_ORNEK_SAYISI) ilkAdaylarRef.current.shift();
         if (ilkAdaylarRef.current.length < ILK_KONUM_ORNEK_SAYISI) return;
+
+        const yler = ilkAdaylarRef.current.map((a) => a.y);
+        if (Math.max(...yler) - Math.min(...yler) > ILK_KONUM_YAYILIM_ESIGI_M) return;
 
         const adaylar = ilkAdaylarRef.current;
         const ilkKonum = {
@@ -530,10 +547,10 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
         return;
       }
 
-      // 2) Kesin hareketsizlik kilidi: pedometre çalışıyorsa konumu yalnızca doğrulanmış adımlar değiştirir
+      // 2) Pedometre aktifse dururken konumu sabitle (yalnızca yürürken adımla güncelle)
       if (pedometreAktifRef.current) return;
 
-      // 3) Pedometre yok (simülasyon veya desteksiz cihaz): ölü bantlı BLE takibi
+      // 3) Pedometre yoksa ölü bantlı BLE takibi
       const onceki = oncekiKonumRef.current;
       const sapma = Math.hypot(bleKonum.x - onceki.x, bleKonum.y - onceki.y);
       if (sapma < BLE_TEK_BASINA_ESIK_M) {
@@ -719,7 +736,6 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
     };
   }, [hedefId, tahminiKonum, bagilYonelimAcisi, ulasildi, alanDisi, rotaVar, kalanMesafe]);
 
-  // Hedef pusulası ibresi: en kısa yoldan döner (sarma yok), native sürücü
   useEffect(() => {
     const mevcut = ibreSurekliAciRef.current;
     const yeni = mevcut + aciFarkiNormalize(yonTalimati.pusulaAcisi - mevcut);
@@ -967,7 +983,7 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
               );
             })}
 
-            {/* KULLANICI KONUMU: GPU üzerinde translateX / translateY ile kayar */}
+            {/* KULLANICI KONUMU */}
             <Animated.View
               style={[
                 stil.kullaniciKapsayici,
@@ -1045,7 +1061,7 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
         </View>
       </View>
 
-      {/* TEKNİK AYRINTILAR (yalnızca geliştirici modunda) */}
+      {/* TEKNİK AYRINTILAR */}
       {GELISTIRICI_MODU && (
         <View style={ortak.kart}>
           <TouchableOpacity style={ortak.gelismisTetik} onPress={() => setAyrintiAcik((a) => !a)}>

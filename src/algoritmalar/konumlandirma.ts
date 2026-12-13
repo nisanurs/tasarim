@@ -7,17 +7,37 @@ export interface ReferansNoktasi {
     id: string;
     x: number;
     y: number;
-    rssiVektoru: number[];   // 8 beacon'ın ortalama RSSI dizisi: [-65, -70, ...]
+    rssiVektoru: number[];   // beacon başına medyan/ortalama RSSI dizisi: [-65, -70, ...]
 }
 
-export const YOK_RSSI = -100; // RSSI yok demek için kullanılan değer. Tezde -100dBm altı sinyal yok sayıldı.
+// "Sinyal yok" değeri. koridorHaritasi.ts bu dosyayı içe aktardığı için
+// döngüsel bağımlılık olmasın diye burada ayrıca tanımlıdır.
+export const YOK_RSSI = -100;
 
+export interface WknnSecenek {
+    // Anlık ölçümde en az bu kadar beacon görünmüyorsa tahmin üretilmez (varsayılan 2)
+    minGecerliBeacon?: number;
+}
+
+/**
+ * Ağırlıklı K-En Yakın Komşu (WKNN Fingerprinting)
+ *
+ * - Anlık ölçümde görünmeyen (-100) beacon KARŞILAŞTIRMADAN ÇIKARILIR. Zeminde duran beacon'larda
+ *   sinyal sık kopar; kopuk değeri gerçek ölçüm saymak mesafeyi 20 dB üstü şişirip konumu zıplatır.
+ * - Görünen beacon sayısı minGecerliBeacon'un altındaysa null döner; çağıran son konumu korur.
+ * - Mesafe, karşılaştırılan boyut sayısına bölünerek normalize edilir (RMS).
+ */
 export function wknnKonumBul(
     anlikRssi: number[],
     radyoHaritasi: ReferansNoktasi[],
-    k: number = 4
+    k: number = 4,
+    secenek: WknnSecenek = {}
 ): Koordinat | null {
     if (anlikRssi.length === 0 || radyoHaritasi.length === 0) return null;
+
+    const gecerliSayisi = anlikRssi.filter((r) => Number.isFinite(r) && r > YOK_RSSI).length;
+    const enAz = Math.min(secenek.minGecerliBeacon ?? 2, anlikRssi.length);
+    if (gecerliSayisi < enAz) return null;
 
     const mesafeler: { nokta: ReferansNoktasi; mesafe: number }[] = [];
 
@@ -31,7 +51,7 @@ export function wknnKonumBul(
             const olculen = anlikRssi[i];
             const referans = nokta.rssiVektoru[i];
             if (!Number.isFinite(olculen) || !Number.isFinite(referans)) continue;
-            if (olculen <= YOK_RSSI && referans <= YOK_RSSI) continue;
+            if (olculen <= YOK_RSSI) continue; // görünmeyen beacon bilgi taşımaz
 
             const fark = olculen - referans;
             kareToplam += fark * fark;
@@ -64,7 +84,7 @@ export function wknnKonumBul(
     };
 }
 
-// 2. Karşılaştırma Yöntemi: En Güçlü Beacon Yakınlığı (Proximity). 
+// Karşılaştırma yöntemi: En güçlü beacon yakınlığı (Proximity). Veri yoksa null.
 export function enGucluBeaconKonumBul(
     anlikRssi: number[],
     beaconKoordinatlari: Koordinat[]
@@ -84,11 +104,3 @@ export function enGucluBeaconKonumBul(
         y: beaconKoordinatlari[enGucluIndeks].y,
     };
 }
-
-/*
- * DOSYA ÖZETİ: konumlandirma.ts (Parmak İzi Tabanlı Konum Tahmin Motoru)
- * - wknnKonumBul: anlık RSSI vektörü ile radyo haritasındaki referans noktalarını
- *   Öklid (RMS) mesafesiyle karşılaştırır, en yakın K komşunun ters ağırlıklı ortalamasını alır.
- * - enGucluBeaconKonumBul: tezde karşılaştırma için kullanılan basit taban yöntem.
- * - Geçersiz girdide null döner; çağıran son konumu korur.
- */
