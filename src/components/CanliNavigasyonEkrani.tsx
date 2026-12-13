@@ -40,26 +40,24 @@ const KORIDOR_YONELIMI_DERECE: number | null = null;
 const HARITA_GENISLIK_PX = 216;
 const HARITA_YUKSEKLIK_PX = Math.min(460, Math.round((HARITA_GENISLIK_PX * KORIDOR_UZUNLUK) / KORIDOR_GENISLIK));
 
-// Sensör Füzyonu (BLE + PDR Adım Sayar + Pusula) Sabitleri
+// Sensör Füzyonu Sabitleri
 const KONUM_GUNCELLEME_MS = 1000;
 const ORTALAMA_ADIM_UZUNLUGU_M = 0.68;
-const BLE_FUZYON_AGIRLIGI = 0.40; // %60 PDR + %40 BLE
+const BLE_YUMUSATMA_ALFA = 0.35; // BLE her saniye konumu yumuşakça günceller (asla kilitlenmez)
+const BLE_FUZYON_AGIRLIGI = 0.40;
 const BLE_BAYATLIK_MS = 3500;
-const ILK_KONUM_ORNEK_SAYISI = 5;
-const ILK_KONUM_YAYILIM_ESIGI_M = 2.2;
+const ILK_KONUM_ORNEK_SAYISI = 3;
 const WKNN_K = 4;
-const BLE_X_GUVENILIR = false; // Beaconlar orta eksende: X koridor merkezinde dengelenir
+const BLE_X_GUVENILIR = false;
 const ADIM_DOGRULAMA_PENCERESI_MS = 4000;
-const ADIM_DOGRULAMA_MIN = 2;
+const ADIM_DOGRULAMA_MIN = 1; // İlk adımdan itibaren tepki verir
 const YURUME_ZAMAN_ASIMI_MS = 2500;
 const MERKEZE_CEKIM_ORANI = 0.04;
 const KORIDOR_BOYU_SIN_ESIGI = 0.40;
-const BLE_TEK_BASINA_ESIK_M = 0.8;
-const BLE_TEK_BASINA_ARDISIK = 2;
 const PUSULA_YUMUSATMA = 0.25;
 const PUSULA_GUNCELLEME_ESIGI_DERECE = 2;
-const SNAP_HISTEREZ_M = 0.65;
-const DIS_ALAN_ESIGI_DBM = -85;
+const SNAP_HISTEREZ_M = 0.55;
+const DIS_ALAN_ESIGI_DBM = -88;
 const YURUME_HIZI_MS = 1.2;
 const SIM_ADIM_M = 3;
 const SIM_TIK_MS = 500;
@@ -155,7 +153,6 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
   const bagilYonelimRef = useRef<number>(0);
   const sonGosterilenYonelimRef = useRef<number>(0);
 
-  const pedometreAktifRef = useRef<boolean>(false);
   const sonOkunanAdimRef = useRef<number>(0);
   const adimHavuzuRef = useRef<Array<{ zaman: number; adet: number }>>([]);
   const yurumeAktifRef = useRef<boolean>(false);
@@ -165,7 +162,6 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
   const ilkAdaylarRef = useRef<Array<{ x: number; y: number }>>([]);
   const bleSonKonumRef = useRef<{ x: number; y: number; zaman: number } | null>(null);
   const bleGecmisiRef = useRef<Array<{ y: number; zaman: number }>>([]);
-  const bleSapmaSayaciRef = useRef<number>(0);
   const alanDisiRef = useRef<boolean>(false);
 
   const ikonXAnim = useRef(new Animated.Value(xSol(KORIDOR_ORTA_X) - 16)).current;
@@ -198,7 +194,7 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
   const saniyeHavuzuRef = useRef<number[][]>(Array.from({ length: BEACON_SAYISI }, () => []));
   const sonRssiMapRef = useRef<Record<string, number>>({});
   const kalmanFiltreleriRef = useRef<KalmanFiltresi1B[]>(
-    Array.from({ length: BEACON_SAYISI }, () => new KalmanFiltresi1B(0.2, 4.0))
+    Array.from({ length: BEACON_SAYISI }, () => new KalmanFiltresi1B(0.25, 3.0))
   );
   const oncekiKonumRef = useRef<{ x: number; y: number }>({ x: KORIDOR_ORTA_X, y: 0 });
   const aktifDugumRef = useRef<string>('D1');
@@ -306,13 +302,13 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
       Animated.parallel([
         Animated.timing(ikonXAnim, {
           toValue: xSol(yeniKonum.x) - 16,
-          duration: 700,
+          duration: 600,
           easing: Easing.out(Easing.cubic),
           useNativeDriver: true,
         }),
         Animated.timing(ikonYAnim, {
           toValue: -yAlt(yeniKonum.y),
-          duration: 700,
+          duration: 600,
           easing: Easing.out(Easing.cubic),
           useNativeDriver: true,
         }),
@@ -339,10 +335,10 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
     [ikonXAnim, ikonYAnim]
   );
 
-  // ---------------------------------------------------------------- Adım (PDR) + Pusula + BLE Sinyal Trendi Füzyonu
+  // ---------------------------------------------------------------- Adım (PDR) + Pusula + BLE Füzyonu
   const adimiUygula = useCallback(
     (adet: number) => {
-      if (!ilkKonumAlindiRef.current || adet <= 0) return;
+      if (adet <= 0) return;
 
       const onceki = oncekiKonumRef.current;
       const mesafe = adet * ORTALAMA_ADIM_UZUNLUGU_M;
@@ -354,15 +350,12 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
       const ble = bleSonKonumRef.current;
       const bleTaze = ble !== null && Date.now() - ble.zaman <= BLE_BAYATLIK_MS && !alanDisiRef.current;
 
-      // BLE sinyal trendi ile pusula yönünü denetle:
-      // Pusula yanlış kalibre olmuş olsa bile BLE konumu belirgin biçimde ters yöne akıyorsa yönü düzelt
       const gecmis = bleGecmisiRef.current;
       if (bleTaze && ble && gecmis.length >= 2) {
         const ilkBle = gecmis[0];
         const bleFarkY = ble.y - ilkBle.y;
         const pdrFarkY = pdrY - onceki.y;
         if (Math.abs(bleFarkY) >= 1.5 && Math.sign(bleFarkY) !== Math.sign(pdrFarkY)) {
-          // Pusula referansını 180° çevirerek koridor yönüyle hizala
           if (pusulaReferansAcisiRef.current !== null) {
             pusulaReferansAcisiRef.current = (pusulaReferansAcisiRef.current + 180) % 360;
             const yeniBagil = (bagilYonelimRef.current + 180) % 360;
@@ -381,6 +374,8 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
         birlesikX += Math.min(1, MERKEZE_CEKIM_ORANI * adet) * (KORIDOR_ORTA_X - birlesikX);
       }
 
+      ilkKonumAlindiRef.current = true;
+      setKonumHazir(true);
       ikonuKaydir({
         x: sinirlaAralik(birlesikX, 0.35, KORIDOR_GENISLIK - 0.35),
         y: sinirlaAralik(birlesikY, 0, KORIDOR_UZUNLUK),
@@ -409,11 +404,9 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
       sonAdimZamaniRef.current = simdi;
       adimHavuzuRef.current = [];
 
-      // İlk doğrulanan yürüyüşte başlangıç noktasına göre pusula referansını akıllı hizala
       if (KORIDOR_YONELIMI_DERECE === null && !yurumeReferansiAlindiRef.current && pusulaHazirRef.current) {
         yurumeReferansiAlindiRef.current = true;
         const mevcutY = oncekiKonumRef.current.y;
-        // Koridorun sonuna yakınsak (y > 6.5m) kullanıcı büyük ihtimalle girişe (-Y, 180°) yürüyordur
         const baslangicAcisi = mevcutY > KORIDOR_UZUNLUK - 2.5 ? 180 : 0;
         pusulaReferansAcisiRef.current = (hamPusulaAcisiRef.current - baslangicAcisi + 360) % 360;
         bagilYonelimRef.current = baslangicAcisi;
@@ -440,15 +433,12 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
       try {
         const uygun = await Pedometer.isAvailableAsync();
         if (iptal) return;
-        pedometreAktifRef.current = uygun;
         setPedometreAktif(uygun);
         if (!uygun) return;
 
         try {
           await Pedometer.requestPermissionsAsync();
-        } catch {
-          // İzin penceresi açılamazsa watchStepCount yine de denenir
-        }
+        } catch { }
         if (iptal) return;
 
         abonelik = Pedometer.watchStepCount((sonuc) => {
@@ -459,7 +449,6 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
           adimOlayi(artis);
         });
       } catch {
-        pedometreAktifRef.current = false;
         setPedometreAktif(false);
       }
     })();
@@ -470,7 +459,7 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
     };
   }, [iosMu, aktif, adimOlayi]);
 
-  // ---------------------------------------------------------------- BLE hattı
+  // ---------------------------------------------------------------- BLE hattı (Asla Kilitlenmeyen Sürekli Güncelleme)
   const simuleKonumAyarla = useCallback((x: number, y: number) => {
     simuleXRef.current = x;
     simuleYRef.current = y;
@@ -513,7 +502,7 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
       setAlanDisi(disarida);
 
       const ham = wknnKonumBul(filtreliVektor, radyoHaritasiRef.current, WKNN_K);
-      if (!ham) return; // yetersiz beacon: son konum korunur
+      if (!ham) return;
 
       const simdi = Date.now();
       const bleKonum = {
@@ -522,19 +511,16 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
       };
       bleSonKonumRef.current = { ...bleKonum, zaman: simdi };
 
-      // Son 4 saniyelik BLE Y geçmişini tut (yön trendi doğrulaması için)
       bleGecmisiRef.current.push({ y: bleKonum.y, zaman: simdi });
       bleGecmisiRef.current = bleGecmisiRef.current.filter((g) => simdi - g.zaman <= 4000);
 
-      // 1) Otonom başlangıç konumu: beaconlardan tutarlı ilk tahmini bul
+      // 1) İlk 3 ölçümde hızlı medyan ile hemen başlangıç konumuna otur
       if (!ilkKonumAlindiRef.current) {
         ilkAdaylarRef.current.push(bleKonum);
-        if (ilkAdaylarRef.current.length > ILK_KONUM_ORNEK_SAYISI) ilkAdaylarRef.current.shift();
-        if (ilkAdaylarRef.current.length < ILK_KONUM_ORNEK_SAYISI) return;
-
-        const yler = ilkAdaylarRef.current.map((a) => a.y);
-        if (Math.max(...yler) - Math.min(...yler) > ILK_KONUM_YAYILIM_ESIGI_M) return;
-
+        if (ilkAdaylarRef.current.length < ILK_KONUM_ORNEK_SAYISI) {
+          ikonuKaydir(bleKonum);
+          return;
+        }
         const adaylar = ilkAdaylarRef.current;
         const ilkKonum = {
           x: medyanHesapla(adaylar.map((a) => a.x)),
@@ -547,22 +533,16 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
         return;
       }
 
-      // 2) Pedometre aktifse dururken konumu sabitle (yalnızca yürürken adımla güncelle)
-      if (pedometreAktifRef.current) return;
-
-      // 3) Pedometre yoksa ölü bantlı BLE takibi
-      const onceki = oncekiKonumRef.current;
-      const sapma = Math.hypot(bleKonum.x - onceki.x, bleKonum.y - onceki.y);
-      if (sapma < BLE_TEK_BASINA_ESIK_M) {
-        bleSapmaSayaciRef.current = 0;
+      // 2) Pedometre o an aktif yürüyüş algılıyorsa adımlar zaten konumu sürüyor;
+      //    yoksa BLE yumuşatmalı (EMA) olarak konumu kesinlikle güncel tutar (asla donmaz)
+      if (yurumeAktifRef.current && simdi - sonAdimZamaniRef.current <= YURUME_ZAMAN_ASIMI_MS) {
         return;
       }
-      bleSapmaSayaciRef.current += 1;
-      if (bleSapmaSayaciRef.current < BLE_TEK_BASINA_ARDISIK) return;
 
+      const onceki = oncekiKonumRef.current;
       ikonuKaydir({
-        x: onceki.x + 0.4 * (bleKonum.x - onceki.x),
-        y: onceki.y + 0.4 * (bleKonum.y - onceki.y),
+        x: onceki.x + BLE_YUMUSATMA_ALFA * (bleKonum.x - onceki.x),
+        y: onceki.y + BLE_YUMUSATMA_ALFA * (bleKonum.y - onceki.y),
       });
     },
     [ikonuKaydir]
