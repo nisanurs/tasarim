@@ -559,17 +559,13 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
       }
 
       const onceki = oncekiKonumRef.current;
-      const sapmaMesafesi = Math.hypot(
-        (BLE_X_GUVENILIR ? bleKonum.x : onceki.x) - onceki.x,
-        bleKonum.y - onceki.y
-      );
+      const sapmaMesafesi = Math.hypot(bleKonum.x - onceki.x, bleKonum.y - onceki.y);
       if (sapmaMesafesi < BLE_DURGUN_OLU_BANT_M) {
         return;
       }
 
-      // BLE_X_GUVENILIR=false iken X eksenini zorla ortaya çekme; kullanıcının mevcut X konumunu koru.
       ikonuKaydir({
-        x: BLE_X_GUVENILIR ? onceki.x + BLE_YUMUSATMA_ALFA * (bleKonum.x - onceki.x) : onceki.x,
+        x: onceki.x + BLE_YUMUSATMA_ALFA * (bleKonum.x - onceki.x),
         y: onceki.y + BLE_YUMUSATMA_ALFA * (bleKonum.y - onceki.y),
       });
     },
