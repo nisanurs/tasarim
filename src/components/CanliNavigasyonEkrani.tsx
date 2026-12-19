@@ -35,22 +35,25 @@ interface Props {
 }
 
 const GELISTIRICI_MODU = false;
+// Koridorun gerçek manyetik kuzey açısı (0m -> 9m yönü) ölçülürse buraya yazılabilir;
+// null bırakılırsa ilk adımda hedef kapı yönüne göre akıllı kalibrasyon yapılır.
 const KORIDOR_YONELIMI_DERECE: number | null = null;
 
 const HARITA_GENISLIK_PX = 216;
 const HARITA_YUKSEKLIK_PX = Math.min(460, Math.round((HARITA_GENISLIK_PX * KORIDOR_UZUNLUK) / KORIDOR_GENISLIK));
 
-// Sensör Füzyonu Sabitleri
-const KONUM_GUNCELLEME_MS = 1000;
+// Sensör Füzyonu Sabitleri (Dengeli / Düşük Gecikme)
+const KONUM_GUNCELLEME_MS = 750;      // 1000 -> 750 ms (daha sık güncelleme)
 const ORTALAMA_ADIM_UZUNLUGU_M = 0.68;
-const BLE_YUMUSATMA_ALFA = 0.35; // BLE her saniye konumu yumuşakça günceller (asla kilitlenmez)
-const BLE_FUZYON_AGIRLIGI = 0.40;
+const BLE_YUMUSATMA_ALFA = 0.55;      // 0.35 -> 0.55 (ölü bandı aşınca hızlı yakalar)
+const BLE_FUZYON_AGIRLIGI = 0.45;     // 0.40 -> 0.45 (yürürken BLE düzeltmesini dengeler)
 const BLE_BAYATLIK_MS = 3500;
+const BLE_DURGUN_OLU_BANT_M = 0.70;   // Dururken titretmez, yürürken kilitlemez
 const ILK_KONUM_ORNEK_SAYISI = 3;
 const WKNN_K = 4;
 const BLE_X_GUVENILIR = false;
 const ADIM_DOGRULAMA_PENCERESI_MS = 4000;
-const ADIM_DOGRULAMA_MIN = 1; // İlk adımdan itibaren tepki verir
+const ADIM_DOGRULAMA_MIN = 1;
 const YURUME_ZAMAN_ASIMI_MS = 2500;
 const MERKEZE_CEKIM_ORANI = 0.04;
 const KORIDOR_BOYU_SIN_ESIGI = 0.40;
@@ -132,6 +135,11 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
   const [otomatikYuru, setOtomatikYuru] = useState<boolean>(false);
 
   const [hedefId, setHedefId] = useState<string>(HEDEF_KAPILAR[1]?.id ?? HEDEF_KAPILAR[0]?.id ?? 'D1');
+  const hedefIdRef = useRef<string>(hedefId);
+  useEffect(() => {
+    hedefIdRef.current = hedefId;
+  }, [hedefId]);
+
   const [tahminiKonum, setTahminiKonum] = useState<{ x: number; y: number }>({ x: KORIDOR_ORTA_X, y: 0 });
   const [aktifDugumId, setAktifDugumId] = useState<string>('D1');
   const [konumHazir, setKonumHazir] = useState<boolean>(false);
@@ -193,8 +201,9 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
 
   const saniyeHavuzuRef = useRef<number[][]>(Array.from({ length: BEACON_SAYISI }, () => []));
   const sonRssiMapRef = useRef<Record<string, number>>({});
+  const sonRssiZamanRef = useRef<Record<string, number>>({});
   const kalmanFiltreleriRef = useRef<KalmanFiltresi1B[]>(
-    Array.from({ length: BEACON_SAYISI }, () => new KalmanFiltresi1B(0.25, 3.0))
+    Array.from({ length: BEACON_SAYISI }, () => new KalmanFiltresi1B(0.45, 2.2))
   );
   const oncekiKonumRef = useRef<{ x: number; y: number }>({ x: KORIDOR_ORTA_X, y: 0 });
   const aktifDugumRef = useRef<string>('D1');
@@ -302,13 +311,13 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
       Animated.parallel([
         Animated.timing(ikonXAnim, {
           toValue: xSol(yeniKonum.x) - 16,
-          duration: 600,
+          duration: 300,
           easing: Easing.out(Easing.cubic),
           useNativeDriver: true,
         }),
         Animated.timing(ikonYAnim, {
           toValue: -yAlt(yeniKonum.y),
-          duration: 600,
+          duration: 300,
           easing: Easing.out(Easing.cubic),
           useNativeDriver: true,
         }),
@@ -350,12 +359,14 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
       const ble = bleSonKonumRef.current;
       const bleTaze = ble !== null && Date.now() - ble.zaman <= BLE_BAYATLIK_MS && !alanDisiRef.current;
 
+      // Çapraz yürürken vücut gölgelemesinin doğru çalışan pusulayı ters çevirmesini önle:
+      const duzYuruyorMu = Math.abs(Math.sin(radyan)) < 0.45;
       const gecmis = bleGecmisiRef.current;
-      if (bleTaze && ble && gecmis.length >= 2) {
+      if (duzYuruyorMu && bleTaze && ble && gecmis.length >= 2) {
         const ilkBle = gecmis[0];
         const bleFarkY = ble.y - ilkBle.y;
         const pdrFarkY = pdrY - onceki.y;
-        if (Math.abs(bleFarkY) >= 1.5 && Math.sign(bleFarkY) !== Math.sign(pdrFarkY)) {
+        if (Math.abs(bleFarkY) >= 2.8 && Math.sign(bleFarkY) !== Math.sign(pdrFarkY)) {
           if (pusulaReferansAcisiRef.current !== null) {
             pusulaReferansAcisiRef.current = (pusulaReferansAcisiRef.current + 180) % 360;
             const yeniBagil = (bagilYonelimRef.current + 180) % 360;
@@ -404,10 +415,14 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
       sonAdimZamaniRef.current = simdi;
       adimHavuzuRef.current = [];
 
+      // Akıllı Başlangıç Yönü Kalibrasyonu:
+      // Sabit pusula açısı verilmemişse, mevcut konum ile seçili hedefin Y yönüne bakarak 0° veya 180° seçer.
       if (KORIDOR_YONELIMI_DERECE === null && !yurumeReferansiAlindiRef.current && pusulaHazirRef.current) {
         yurumeReferansiAlindiRef.current = true;
         const mevcutY = oncekiKonumRef.current.y;
-        const baslangicAcisi = mevcutY > KORIDOR_UZUNLUK - 2.5 ? 180 : 0;
+        const hedefDugum = DUGUM_SOZLUGU[hedefIdRef.current];
+        const hedefGeriMi = hedefDugum ? hedefDugum.y < mevcutY - 0.5 : mevcutY > KORIDOR_UZUNLUK - 2.5;
+        const baslangicAcisi = hedefGeriMi ? 180 : 0;
         pusulaReferansAcisiRef.current = (hamPusulaAcisiRef.current - baslangicAcisi + 360) % 360;
         bagilYonelimRef.current = baslangicAcisi;
         sonGosterilenYonelimRef.current = baslangicAcisi;
@@ -459,7 +474,7 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
     };
   }, [iosMu, aktif, adimOlayi]);
 
-  // ---------------------------------------------------------------- BLE hattı (Asla Kilitlenmeyen Sürekli Güncelleme)
+  // ---------------------------------------------------------------- BLE hattı
   const simuleKonumAyarla = useCallback((x: number, y: number) => {
     simuleXRef.current = x;
     simuleYRef.current = y;
@@ -476,20 +491,25 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
 
   useEffect(() => {
     if (!iosMu || !aktif) return;
+    const simdi = Date.now();
     sonRssiMapRef.current = canliRssiMap;
     for (let i = 0; i < BEACON_SAYISI; i++) {
-      const deger = canliRssiMap[`B${i + 1}`];
+      const anahtar = `B${i + 1}`;
+      const deger = canliRssiMap[anahtar];
       if (deger !== undefined && deger > MIN_RSSI) {
         saniyeHavuzuRef.current[i].push(deger);
+        sonRssiZamanRef.current[anahtar] = simdi;
       }
     }
   }, [iosMu, aktif, canliRssiMap]);
 
   const konumuIsle = useCallback(
     (hamVektor: number[]) => {
+      // Tek saniyelik kopuk pakette (-100) Kalman geçmişi sıfırlanmaz;
+      // filtreler.ts içindeki koruma mevcut tahmini korur, WKNN ise MIN_RSSI değerini atlar.
       const filtreliVektor = hamVektor.map((r, i) => {
         if (r <= MIN_RSSI) {
-          kalmanFiltreleriRef.current[i].sifirla();
+          kalmanFiltreleriRef.current[i].guncelle(MIN_RSSI);
           return MIN_RSSI;
         }
         return kalmanFiltreleriRef.current[i].guncelle(r);
@@ -533,15 +553,23 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
         return;
       }
 
-      // 2) Pedometre o an aktif yürüyüş algılıyorsa adımlar zaten konumu sürüyor;
-      //    yoksa BLE yumuşatmalı (EMA) olarak konumu kesinlikle güncel tutar (asla donmaz)
+      // 2) Pedometre aktifse konumu adımlar sürer; durgunken ölü bant (0.70m) üstündeki farklar yumuşatılır
       if (yurumeAktifRef.current && simdi - sonAdimZamaniRef.current <= YURUME_ZAMAN_ASIMI_MS) {
         return;
       }
 
       const onceki = oncekiKonumRef.current;
+      const sapmaMesafesi = Math.hypot(
+        (BLE_X_GUVENILIR ? bleKonum.x : onceki.x) - onceki.x,
+        bleKonum.y - onceki.y
+      );
+      if (sapmaMesafesi < BLE_DURGUN_OLU_BANT_M) {
+        return;
+      }
+
+      // BLE_X_GUVENILIR=false iken X eksenini zorla ortaya çekme; kullanıcının mevcut X konumunu koru.
       ikonuKaydir({
-        x: onceki.x + BLE_YUMUSATMA_ALFA * (bleKonum.x - onceki.x),
+        x: BLE_X_GUVENILIR ? onceki.x + BLE_YUMUSATMA_ALFA * (bleKonum.x - onceki.x) : onceki.x,
         y: onceki.y + BLE_YUMUSATMA_ALFA * (bleKonum.y - onceki.y),
       });
     },
@@ -552,14 +580,20 @@ export const CanliNavigasyonEkrani: React.FC<Props> = ({
     if (!iosMu || !aktif) return;
 
     const zamanlayici = setInterval(() => {
+      const simdi = Date.now();
       const havuz = saniyeHavuzuRef.current;
       const medyanVektor = havuz.map((liste, i) => {
+        const anahtar = `B${i + 1}`;
         if (liste.length > 0) {
           const med = medyanHesapla(liste);
           havuz[i] = [];
           return med;
         }
-        return sonRssiMapRef.current[`B${i + 1}`] ?? MIN_RSSI;
+        const sonZaman = sonRssiZamanRef.current[anahtar] ?? 0;
+        if (simdi - sonZaman <= BLE_BAYATLIK_MS) {
+          return sonRssiMapRef.current[anahtar] ?? MIN_RSSI;
+        }
+        return MIN_RSSI;
       });
 
       if (medyanVektor.every((r) => r <= MIN_RSSI)) {

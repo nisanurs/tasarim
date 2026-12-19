@@ -28,7 +28,7 @@ export {
 };
 
 export const MIN_RSSI = -100;
-export const MAX_RSSI = -45;
+export const MAX_RSSI = -35;
 export const KORIDOR_ORTA_X = KORIDOR_GENISLIK / 2;
 
 export const DUGUM_SAYISI = Math.floor(KORIDOR_UZUNLUK / DUGUM_ARALIK_M) + 1;
@@ -163,7 +163,7 @@ export function olcumlerdenRadyoHaritasi(
     };
 
     return Array.from(gruplar.entries())
-        .sort(([a], [b]) => a.localeCompare(b))
+        .sort(([a], [b]) => Number(a.slice(3)) - Number(b.slice(3)))
         .map(([id, beaconVerileri]) => {
             const { x, y } = referansKoordinati(Number(id.slice(3)) - 1);
             return {
